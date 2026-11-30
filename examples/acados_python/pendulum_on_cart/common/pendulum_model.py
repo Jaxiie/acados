@@ -3,30 +3,7 @@
 #
 # This file is part of acados.
 #
-# The 2-Clause BSD License
-#
-# Redistribution and use in source and binary forms, with or without
-# modification, are permitted provided that the following conditions are met:
-#
-# 1. Redistributions of source code must retain the above copyright notice,
-# this list of conditions and the following disclaimer.
-#
-# 2. Redistributions in binary form must reproduce the above copyright notice,
-# this list of conditions and the following disclaimer in the documentation
-# and/or other materials provided with the distribution.
-#
-# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-# AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-# ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
-# LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-# CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-# SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-# INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-# CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-# ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-# POSSIBILITY OF SUCH DAMAGE.;
-#
+# Licensed under the 2-Clause BSD License.
 
 from acados_template import AcadosModel
 from casadi import SX, vertcat, sin, cos, Function
@@ -88,7 +65,7 @@ def export_pendulum_ode_model() -> AcadosModel:
     model.name = model_name
 
     # store meta information
-    model.x_labels = ['$x$ [m]', r'$\theta$ [rad]', '$v$ [m]', r'$\dot{\theta}$ [rad/s]']
+    model.x_labels = ['$x$ [m]', r'$\theta$ [rad]', '$v$ [m/s]', r'$\dot{\theta}$ [rad/s]']
     model.u_labels = ['$F$ [N]']
     model.t_label = '$t$ [s]'
 
@@ -165,48 +142,51 @@ def export_augmented_pendulum_model():
 
     return model
 
-def export_free_time_pendulum_ode_model() -> AcadosModel:
 
-    model_name = 'free_time_pendulum'
+def export_lifted_pendulum_model():
+    model_name = 'pendulum'
 
-    m_cart = 1.0 # mass of the cart [kg]
+    # constants
+    m_cart = 1. # mass of the cart [kg]
     m = 0.1 # mass of the ball [kg]
     g = 9.81 # gravity constant [m/s^2]
     l = 0.8 # length of the rod [m]
 
     # set up states & controls
-    T = SX.sym('T')
     x1      = SX.sym('x1')
     theta   = SX.sym('theta')
     v1      = SX.sym('v1')
     dtheta  = SX.sym('dtheta')
 
-    x = vertcat(T, x1, theta, v1, dtheta)
+    x = vertcat(x1, theta, v1, dtheta)
+    z = SX.sym('z', 2, 1)
 
     F = SX.sym('F')
     u = vertcat(F)
 
     # xdot
-    T_dot       = SX.sym('T_dot')
     x1_dot      = SX.sym('x1_dot')
     theta_dot   = SX.sym('theta_dot')
     v1_dot      = SX.sym('v1_dot')
     dtheta_dot  = SX.sym('dtheta_dot')
 
-    xdot = vertcat(T_dot, x1_dot, theta_dot, v1_dot, dtheta_dot)
+    xdot = vertcat(x1_dot, theta_dot, v1_dot, dtheta_dot)
+
+    # parameters
+    p = []
 
     # dynamics
     cos_theta = cos(theta)
     sin_theta = sin(theta)
     denominator = m_cart + m - m*cos_theta*cos_theta
-    f_expl = vertcat(0,
-                        T*v1,
-                        T*dtheta,
-                        T*((-m*l*sin_theta*dtheta*dtheta + m*g*cos_theta*sin_theta+F)/denominator),
-                        T*((-m*l*cos_theta*sin_theta*dtheta*dtheta + F*cos_theta+(m_cart+m)*g*sin_theta)/(l*denominator))
-                        )
-
-    f_impl = xdot - f_expl
+    f_expl = vertcat(v1,
+                     dtheta,
+                     (-m*l*z[1]*dtheta*dtheta + m*g*z[0]*z[1]+F)/denominator,
+                     (-m*l*z[0]*z[1]*dtheta*dtheta + F*z[0]+(m_cart+m)*g*z[1])/(l*denominator)
+                     )
+    f_impl = vertcat( xdot - f_expl, \
+        z - vertcat(cos_theta, sin_theta)
+    )
 
     model = AcadosModel()
 
@@ -215,7 +195,13 @@ def export_free_time_pendulum_ode_model() -> AcadosModel:
     model.x = x
     model.xdot = xdot
     model.u = u
+    model.z = z
+    model.p = p
     model.name = model_name
 
-    return model
+    # store meta information
+    model.x_labels = ['$x$ [m]', r'$\theta$ [rad]', '$v$ [m/s]', r'$\dot{\theta}$ [rad/s]']
+    model.u_labels = ['$F$ [N]']
+    model.t_label = '$t$ [s]'
 
+    return model

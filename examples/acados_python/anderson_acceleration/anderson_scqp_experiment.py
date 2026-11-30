@@ -3,30 +3,7 @@
 #
 # This file is part of acados.
 #
-# The 2-Clause BSD License
-#
-# Redistribution and use in source and binary forms, with or without
-# modification, are permitted provided that the following conditions are met:
-#
-# 1. Redistributions of source code must retain the above copyright notice,
-# this list of conditions and the following disclaimer.
-#
-# 2. Redistributions in binary form must reproduce the above copyright notice,
-# this list of conditions and the following disclaimer in the documentation
-# and/or other materials provided with the distribution.
-#
-# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-# AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-# ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
-# LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-# CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-# SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-# INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-# CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-# ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-# POSSIBILITY OF SUCH DAMAGE.;
-#
+# Licensed under the 2-Clause BSD License.
 
 
 from dataclasses import dataclass
@@ -69,7 +46,7 @@ def solve_with_acados(settings: ExperimentAcadosSettings,
                                 )
     acados_solver = AcadosOcpSolver(ocp, verbose=False)
     if initial_guess is not None:
-        acados_solver.load_iterate_from_flat_obj(initial_guess)
+        acados_solver.set_iterate(initial_guess)
     else:
         pass
 
@@ -78,7 +55,7 @@ def solve_with_acados(settings: ExperimentAcadosSettings,
     acados_solver.print_statistics()
     res_all = acados_solver.get_stats('res_all')
     kkt_norms = np.linalg.norm(res_all, axis=1)
-    sol = acados_solver.store_iterate_to_flat_obj()
+    sol = acados_solver.get_flat_iterate()
     acados_solver.dump_last_qp_to_json("qp.json", overwrite=True)
     # qp_diag = acados_solver.qp_diagnostics()
     # print("qp_diag: ", qp_diag)
@@ -99,10 +76,10 @@ def solve_acados_formulation_with_ipopt(initial_guess: AcadosOcpFlattenedIterate
     solver = AcadosCasadiOcpSolver(ocp, use_acados_hessian=True)
 
     if initial_guess is not None:
-        solver.load_iterate_from_flat_obj(initial_guess)
+        solver.set_iterate(initial_guess)
     solver.solve()
 
-    sol = solver.store_iterate_to_flat_obj()
+    sol = solver.get_flat_iterate()
 
     results = ExperimentResults(kkt_norms=None, sol=sol)
     return results

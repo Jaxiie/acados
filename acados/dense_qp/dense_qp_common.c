@@ -3,29 +3,7 @@
  *
  * This file is part of acados.
  *
- * The 2-Clause BSD License
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions are met:
- *
- * 1. Redistributions of source code must retain the above copyright notice,
- * this list of conditions and the following disclaimer.
- *
- * 2. Redistributions in binary form must reproduce the above copyright notice,
- * this list of conditions and the following disclaimer in the documentation
- * and/or other materials provided with the distribution.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
- * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
- * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
- * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
- * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
- * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
- * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
- * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
- * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
- * POSSIBILITY OF SUCH DAMAGE.;
+ * Licensed under the 2-Clause BSD License.
  */
 
 
@@ -128,6 +106,26 @@ void dense_qp_dims_set(void *config_, void *dims_, const char *field, const int*
 }
 
 
+void dense_qp_dims_get(void *config_, void *dims_, const char *field, int* value)
+{
+    // wrap hpipm function
+
+    dense_qp_dims *dims = (dense_qp_dims *) dims_;
+
+    // does not exist in HPIPM
+    // d_dense_qp_dim_get(field_copy, *value, dims);
+
+    if (!strcmp(field, "nv"))
+    {
+        d_dense_qp_dim_get_nv(dims, value);
+    }
+    else
+    {
+        printf("dense_qp_dims_get: field %s not supported\n", field);
+        exit(1);
+    }
+}
+
 
 /************************************************
  * in
@@ -165,6 +163,8 @@ dense_qp_in *dense_qp_in_assign(dense_qp_dims *dims, void *raw_memory)
     qp_in->dim->nb = dims->nb;
     qp_in->dim->ng = dims->ng;
     qp_in->dim->ns = dims->ns;
+    qp_in->dim->nbe = dims->nbe;
+    qp_in->dim->nge = dims->nge;
 
     assert((char *) raw_memory + dense_qp_in_calculate_size(dims) >= c_ptr);
 
@@ -419,6 +419,9 @@ void dense_qp_stack_slacks_dims_upperbound(dense_qp_dims *in, dense_qp_dims *out
     out->nb = in->nb + 2 * in->ns;
     out->ng = in->ng + in->nb;
     out->ns = 0;
+    // equalities are represented as two-sided inequalities, keeping them would require additional bookkeeping.
+    out->nbe = 0;
+    out->nge = 0;
 }
 
 
@@ -456,6 +459,9 @@ void dense_qp_stack_slacks_dims_from_idxs_rev(dense_qp_dims *in, int *idxs_rev, 
     out->nb = in->nb - nsb + 2 * in->ns;
     out->ng = in->ns > 0 ? in->ng + nsb : in->ng;
     out->ns = 0;
+    // equalities are represented as two-sided inequalities, keeping them would require additional bookkeeping.
+    out->nbe = 0;
+    out->nge = 0;
 }
 
 
@@ -554,6 +560,8 @@ void dense_qp_stack_slacks(dense_qp_in *in, dense_qp_in *out)
                     BLASFEO_DMATEL(out->Ct, idx_v_us1, col_b) = -1.0;
                     BLASFEO_DVECEL(out->d, idx_d_ls1) = BLASFEO_DVECEL(in->d, idx_d_ls0);
                     BLASFEO_DVECEL(out->d, idx_d_us1) = -BLASFEO_DVECEL(in->d, idx_d_us0);
+                    BLASFEO_DVECEL(out->d_mask, idx_d_ls1) = BLASFEO_DVECEL(in->d_mask, idx_d_ls0);
+                    BLASFEO_DVECEL(out->d_mask, idx_d_us1) = BLASFEO_DVECEL(in->d_mask, idx_d_us0);
 
                     col_b++;
                 }
@@ -581,7 +589,9 @@ void dense_qp_stack_slacks(dense_qp_in *in, dense_qp_in *out)
                 // copy nonsoftened box constraint bounds to out->d
                 BLASFEO_DVECEL(out->d, k_nsb) = BLASFEO_DVECEL(in->d, ii);
                 BLASFEO_DVECEL(out->d, nb2+ng2+k_nsb) = -BLASFEO_DVECEL(in->d, nb+ng+ii);
-                out->idxb[k_nsb] = ii;
+                BLASFEO_DVECEL(out->d_mask, k_nsb) = BLASFEO_DVECEL(in->d_mask, ii);
+                BLASFEO_DVECEL(out->d_mask, nb2+ng2+k_nsb) = BLASFEO_DVECEL(in->d_mask, nb+ng+ii);
+                out->idxb[k_nsb] = idxb[ii];
                 k_nsb++;
             }
         }
@@ -590,15 +600,20 @@ void dense_qp_stack_slacks(dense_qp_in *in, dense_qp_in *out)
 
         // copy ls and us to out->lb, jump over nonsoftened box constraints
         blasfeo_dveccp(2*ns, in->d, 2*nb+2*ng, out->d, k_nsb);
+        // keep ls and us also if masked: with both slacks in one row, an unbounded slack would relax the other side
+        blasfeo_dvecse(2*ns, 1.0, out->d_mask, k_nsb);
 
-        // for slack variables out->ub is +INFTY
-        blasfeo_dvecse(2*ns, 1.0e6, out->d, nb2+ng2+k_nsb);
+        // for slack variables out->ub is +INFTY and mask them in out->d_mask
+        blasfeo_dvecse(2*ns, ACADOS_INFTY, out->d, nb2+ng2+k_nsb);
+        blasfeo_dvecse(2*ns, 0.0, out->d_mask, nb2+ng2+k_nsb);
 
         // copy in->lg to out->lg
         blasfeo_dveccp(ng, in->d, nb, out->d, nb2);
+        blasfeo_dveccp(ng, in->d_mask, nb, out->d_mask, nb2);
 
         // copy in->ug to out->ug
         blasfeo_dveccpsc(ng, -1.0, in->d, 2*nb+ng, out->d, 2*nb2+ng2);
+        blasfeo_dveccp(ng, in->d_mask, 2*nb+ng, out->d_mask, 2*nb2+ng2);
 
         // flip signs for ub and ug
         blasfeo_dvecsc(nb2+ng2, -1.0, out->d, nb2+ng2);
@@ -609,6 +624,7 @@ void dense_qp_stack_slacks(dense_qp_in *in, dense_qp_in *out)
     else
     {
         blasfeo_dveccp(2*nb+2*ng, in->d, 0, out->d, 0);
+        blasfeo_dveccp(2*nb+2*ng, in->d_mask, 0, out->d_mask, 0);
         blasfeo_dveccp(2*nb+2*ng, in->m, 0, out->m, 0);
         for (int ii = 0; ii < nb; ii++) out->idxb[ii] = in->idxb[ii];
     }

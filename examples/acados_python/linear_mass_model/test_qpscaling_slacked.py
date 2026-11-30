@@ -3,30 +3,7 @@
 #
 # This file is part of acados.
 #
-# The 2-Clause BSD License
-#
-# Redistribution and use in source and binary forms, with or without
-# modification, are permitted provided that the following conditions are met:
-#
-# 1. Redistributions of source code must retain the above copyright notice,
-# this list of conditions and the following disclaimer.
-#
-# 2. Redistributions in binary form must reproduce the above copyright notice,
-# this list of conditions and the following disclaimer in the documentation
-# and/or other materials provided with the distribution.
-#
-# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-# AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-# ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
-# LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-# CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-# SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-# INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-# CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-# ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-# POSSIBILITY OF SUCH DAMAGE.;
-#
+# Licensed under the 2-Clause BSD License.
 
 from acados_template import AcadosOcp, AcadosOcpOptions, AcadosOcpSolver, ACADOS_INFTY, AcadosOcpIterate, AcadosOcpFlattenedIterate
 import numpy as np
@@ -176,7 +153,8 @@ def create_solver(solver_name: str, soften_obstacle: bool, soften_terminal: bool
         ocp.solver_options.qpscaling_scale_objective = "OBJECTIVE_GERSHGORIN"
 
     # create ocp solver
-    ocp_solver = AcadosOcpSolver(ocp, json_file=f'{model.name}_{solver_name}_ocp.json', verbose=False)
+    ocp.code_gen_options.code_export_directory = f'codegen_{model.name}_{solver_name}'
+    ocp_solver = AcadosOcpSolver(ocp, verbose=False)
 
     # # initialize
     for i in range(N+1):
@@ -187,7 +165,7 @@ def create_solver(solver_name: str, soften_obstacle: bool, soften_terminal: bool
 
 
 def check_qp_scaling(ocp_solver: AcadosOcpSolver):
-    if ocp_solver.acados_ocp.solver_options.qpscaling_scale_constraints == "NO_CONSTRAINT_SCALING":
+    if ocp_solver.ocp.solver_options.qpscaling_scale_constraints == "NO_CONSTRAINT_SCALING":
         try:
             constraint_scaling = ocp_solver.get_qp_scaling_constraints(0)
         except Exception as e:
@@ -198,7 +176,7 @@ def check_qp_scaling(ocp_solver: AcadosOcpSolver):
         constraint_scaling = ocp_solver.get_qp_scaling_constraints(i)
         print(f"Constraint scaling at stage {i}: {constraint_scaling}")
 
-    if ocp_solver.acados_ocp.solver_options.qpscaling_scale_objective != "NO_OBJECTIVE_SCALING":
+    if ocp_solver.ocp.solver_options.qpscaling_scale_objective != "NO_OBJECTIVE_SCALING":
         objective_scaling = ocp_solver.get_qp_scaling_objective()
         print(f"Objective scaling: {objective_scaling}")
 
@@ -276,14 +254,14 @@ def test_qp_scaling(nlp_solver_type = 'SQP', globalization = 'FUNNEL_L1PEN_LINES
     ocp_1, ocp_solver_1 = create_solver("1", soften_obstacle, soften_terminal, soften_controls, nlp_solver_type=nlp_solver_type, globalization=globalization, allow_switching_modes=False, use_qp_scaling=False)
     sol_1 = call_solver(ocp_1, ocp_solver_1, soften_obstacle, soften_terminal, soften_controls, plot=False)
     check_qp_scaling(ocp_solver_1)
-    sol_1 = ocp_solver_1.store_iterate_to_flat_obj()
+    sol_1 = ocp_solver_1.get_flat_iterate()
     stats_1 = ocp_solver_1.get_stats("statistics")
 
     # test QP scaling
     ocp_2, ocp_solver_2 = create_solver("2", soften_obstacle, soften_terminal, soften_controls, nlp_solver_type=nlp_solver_type, allow_switching_modes=False, use_qp_scaling=True)
     sol_2 = call_solver(ocp_2, ocp_solver_2, soften_obstacle, soften_terminal, soften_controls, plot=False)
     check_qp_scaling(ocp_solver_2)
-    sol_2 = ocp_solver_2.store_iterate_to_flat_obj()
+    sol_2 = ocp_solver_2.get_flat_iterate()
     ocp_solver_2.get_from_qp_in(1, "idxs_rev")
     stats_2 = ocp_solver_2.get_stats("statistics")
 

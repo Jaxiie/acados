@@ -3,29 +3,7 @@
  *
  * This file is part of acados.
  *
- * The 2-Clause BSD License
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions are met:
- *
- * 1. Redistributions of source code must retain the above copyright notice,
- * this list of conditions and the following disclaimer.
- *
- * 2. Redistributions in binary form must reproduce the above copyright notice,
- * this list of conditions and the following disclaimer in the documentation
- * and/or other materials provided with the distribution.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
- * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
- * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
- * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
- * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
- * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
- * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
- * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
- * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
- * POSSIBILITY OF SUCH DAMAGE.;
+ * Licensed under the 2-Clause BSD License.
  */
 
 
@@ -35,6 +13,7 @@
 #include <stdlib.h>
 
 // acados
+#include "acados/dense_qp/dense_qp_common.h"
 #include "acados/ocp_qp/ocp_qp_common.h"
 #include "acados/ocp_qp/ocp_qp_xcond_solver.h"
 #include "acados/utils/mem.h"
@@ -151,13 +130,22 @@ void ocp_qp_xcond_solver_dims_get_(void *config_, ocp_qp_xcond_solver_dims *dims
     extract_module_name(field, module, &module_length, &ptr_module);
 
     // pass options to QP module
-    if ( ptr_module!=NULL && (!strcmp(ptr_module, "pcond")) )
+    if ( ptr_module!=NULL && !strcmp(ptr_module, "pcond") )
     {
         ocp_qp_xcond_solver_config *config = config_;
         ocp_qp_xcond_config *xcond = config->xcond;
         void *xcond_qp_dims;
         xcond->dims_get(xcond, dims->xcond_dims, "xcond_dims", &xcond_qp_dims);
         ocp_qp_dims_get(config_, xcond_qp_dims, stage, &field[6], value);
+        return;
+    }
+    else if ( ptr_module!=NULL && !strcmp(ptr_module, "fcond") )
+    {
+        ocp_qp_xcond_solver_config *config = config_;
+        ocp_qp_xcond_config *xcond = config->xcond;
+        void *xcond_qp_dims;
+        xcond->dims_get(xcond, dims->xcond_dims, "xcond_dims", &xcond_qp_dims);
+        dense_qp_dims_get(config_, xcond_qp_dims, &field[6], value);
         return;
     }
     else
@@ -428,15 +416,16 @@ void ocp_qp_xcond_solver_memory_get(void *config_, void *mem_, const char *field
 
     // TODO extract module name as for opts_set
 
-    if (!strcmp(field, "time_qp_solver_call") || !strcmp(field, "tau_iter"))
+    if (!strcmp(field, "time_qp_solver_call") || !strcmp(field, "tau_iter") ||
+        !strcmp(field, "iter") || !strcmp(field, "status") || !strcmp(field, "stat_m"))
     {
         qp_solver->memory_get(qp_solver, mem->solver_memory, field, value);
     }
-    else if (!strcmp(field, "iter"))
+    else if (!strcmp(field, "stat"))
     {
         qp_solver->memory_get(qp_solver, mem->solver_memory, field, value);
     }
-    else if (!strcmp(field, "status"))
+    else if (!strcmp(field, "stat_m"))
     {
         qp_solver->memory_get(qp_solver, mem->solver_memory, field, value);
     }
@@ -453,6 +442,40 @@ void ocp_qp_xcond_solver_memory_get(void *config_, void *mem_, const char *field
     return;
 
 }
+
+int ocp_qp_xcond_solver_get_nlp_stat_n(void *config_, ocp_qp_xcond_solver_dims *dims, void *opts_)
+{
+    ocp_qp_xcond_solver_config *config = config_;
+    qp_solver_config *qp_solver = config->qp_solver;
+    ocp_qp_xcond_config *xcond = config->xcond;
+    ocp_qp_xcond_solver_opts *opts = opts_;
+
+    if (qp_solver->get_nlp_stat_n == NULL)
+        return 0;
+
+    void *xcond_qp_dims;
+    xcond->dims_get(xcond, dims->xcond_dims, "xcond_dims", &xcond_qp_dims);
+    return qp_solver->get_nlp_stat_n(qp_solver, xcond_qp_dims, opts->qp_solver_opts);
+}
+
+
+void ocp_qp_xcond_solver_get_nlp_stats(void *config_, ocp_qp_xcond_solver_dims *dims,
+                                       void *opts_, void *mem_, double *stats)
+{
+    ocp_qp_xcond_solver_config *config = config_;
+    qp_solver_config *qp_solver = config->qp_solver;
+    ocp_qp_xcond_config *xcond = config->xcond;
+    ocp_qp_xcond_solver_opts *opts = opts_;
+    ocp_qp_xcond_solver_memory *mem = mem_;
+
+    if (qp_solver->get_nlp_stats == NULL)
+        return;
+
+    void *xcond_qp_dims;
+    xcond->dims_get(xcond, dims->xcond_dims, "xcond_dims", &xcond_qp_dims);
+    qp_solver->get_nlp_stats(qp_solver, xcond_qp_dims, opts->qp_solver_opts, mem->solver_memory, stats);
+}
+
 
 
 
@@ -731,6 +754,9 @@ void ocp_qp_xcond_solver_terminate(void *config_, void *mem_, void *work_)
 void ocp_qp_xcond_solver_config_initialize_default(void *config_)
 {
     ocp_qp_xcond_solver_config *config = config_;
+
+    config->qp_solver->get_nlp_stat_n = NULL;
+    config->qp_solver->get_nlp_stats = NULL;
 
     config->dims_calculate_size = &ocp_qp_xcond_solver_dims_calculate_size;
     config->dims_assign = &ocp_qp_xcond_solver_dims_assign;

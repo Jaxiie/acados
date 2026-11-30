@@ -3,29 +3,7 @@
  *
  * This file is part of acados.
  *
- * The 2-Clause BSD License
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions are met:
- *
- * 1. Redistributions of source code must retain the above copyright notice,
- * this list of conditions and the following disclaimer.
- *
- * 2. Redistributions in binary form must reproduce the above copyright notice,
- * this list of conditions and the following disclaimer in the documentation
- * and/or other materials provided with the distribution.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
- * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
- * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
- * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
- * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
- * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
- * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
- * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
- * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
- * POSSIBILITY OF SUCH DAMAGE.;
+ * Licensed under the 2-Clause BSD License.
  */
 
 
@@ -76,6 +54,9 @@ typedef struct
     void (*eval_forw_sens)(void *config, void *qp_in, void *seed, void *qp_out, void *opts, void *mem, void *work);
     void (*eval_adj_sens)(void *config, void *qp_in, void *seed, void *qp_out, void *opts, void *mem, void *work);
     void (*terminate)(void *config, void *mem, void *work);
+    // Number of additional columns and values to append to the NLP solver statistics.
+    int (*get_nlp_stat_n)(void *config, void *dims, void *opts);
+    void (*get_nlp_stats)(void *config, void *dims, void *opts, void *mem, double *stats);
 } qp_solver_config;
 #endif
 
@@ -122,6 +103,23 @@ typedef struct
 } qp_info;
 #endif
 
+// Struct containing information about the qp dimensions.
+#ifndef QP_DIMS_INFO_
+#define QP_DIMS_INFO_
+typedef struct
+{
+    int with_sparsity;
+} qp_dims_info;
+#endif
+
+#ifndef QP_IN_INFO_
+#define QP_IN_INFO_
+typedef struct
+{
+    ocp_qp_in *sparsity_pattern;
+    int sparsity_pattern_updated;
+} qp_in_info;
+#endif
 
 
 /* config */
@@ -151,6 +149,12 @@ void ocp_qp_dims_get(void *config_, void *dims, int stage, const char *field, in
 acados_size_t ocp_qp_in_calculate_size(ocp_qp_dims *dims);
 //
 ocp_qp_in *ocp_qp_in_assign(ocp_qp_dims *dims, void *raw_memory);
+//
+ocp_qp_in *ocp_qp_in_get_sparsity_pattern(ocp_qp_in *qp_in);
+//
+void ocp_qp_in_get(ocp_qp_in *qp_in, int stage, const char *field, void *value);
+//
+void ocp_qp_in_dump_to_json(ocp_qp_in *qp_in, const char *filename);
 
 
 /* out */

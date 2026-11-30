@@ -3,29 +3,7 @@
 %
 % This file is part of acados.
 %
-% The 2-Clause BSD License
-%
-% Redistribution and use in source and binary forms, with or without
-% modification, are permitted provided that the following conditions are met:
-%
-% 1. Redistributions of source code must retain the above copyright notice,
-% this list of conditions and the following disclaimer.
-%
-% 2. Redistributions in binary form must reproduce the above copyright notice,
-% this list of conditions and the following disclaimer in the documentation
-% and/or other materials provided with the distribution.
-%
-% THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-% AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-% IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-% ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
-% LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-% CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-% SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-% INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-% CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-% ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-% POSSIBILITY OF SUCH DAMAGE.;
+% Licensed under the 2-Clause BSD License.
 
 %
 {%- if not solver_options.custom_update_filename %}
@@ -52,6 +30,7 @@
   {% set nu_max = dims.nu %}
   {% set ns_values = [dims.ns_0, dims.ns, dims.ns_e] %}
   {%- set ns_max = ns_values | sort | last %}
+  {% set_global nz_total = dims.nz * (solver_options.N_horizon) %}
 {% else %}
   {% set dims_0 = phases_dims | first %}
   {% set cost_0 = cost | first %}
@@ -132,7 +111,7 @@ SOURCES = { ...
             'acados_solver_{{ name }}.c'
           };
 
-INC_PATH = '{{ acados_include_path }}';
+INC_PATH = '{{ code_gen_options.acados_include_path }}';
 
 INCS = {['-I', fullfile(INC_PATH, 'blasfeo', 'include')], ...
         ['-I', fullfile(INC_PATH, 'hpipm', 'include')], ...
@@ -168,17 +147,17 @@ CFLAGS = [ CFLAGS, ' -DACADOS_WITH_HPMPC ' ];
 COMPDEFINES = [ COMPDEFINES, ' -DACADOS_WITH_HPMPC ' ];
 {% endif %}
 
-LIB_PATH = ['-L', fullfile('{{ acados_lib_path }}')];
+LIB_PATH = ['-L', fullfile('{{ code_gen_options.acados_lib_path }}')];
 
 LIBS = {'-lacados', '-lhpipm', '-lblasfeo'};
 
 % acados linking libraries and flags
-{%- if acados_link_libs and os and os == "pc" %}
-LDFLAGS = [LDFLAGS ' {{ acados_link_libs.openmp }}'];
-COMPFLAGS = [COMPFLAGS ' {{ acados_link_libs.openmp }}'];
-LIBS{end+1} = '{{ acados_link_libs.qpoases }}';
-LIBS{end+1} = '{{ acados_link_libs.hpmpc }}';
-LIBS{end+1} = '{{ acados_link_libs.osqp }}';
+{%- if code_gen_options.acados_link_libs and code_gen_options.os and code_gen_options.os == "pc" %}
+LDFLAGS = [LDFLAGS ' {{ code_gen_options.acados_link_libs.openmp }}'];
+COMPFLAGS = [COMPFLAGS ' {{ code_gen_options.acados_link_libs.openmp }}'];
+LIBS{end+1} = '{{ code_gen_options.acados_link_libs.qpoases }}';
+LIBS{end+1} = '{{ code_gen_options.acados_link_libs.hpmpc }}';
+LIBS{end+1} = '{{ code_gen_options.acados_link_libs.osqp }}';
 {%- else %}
     {% if solver_options.qp_solver is containing("QPOASES") %}
 LIBS{end+1} = '-lqpOASES_e';
@@ -188,8 +167,8 @@ LIBS{end+1} = '-ldaqp';
     {% endif %}
 {%- endif %}
 
-COMPFLAGS = [COMPFLAGS ' {{ solver_options.ext_fun_compile_flags }}'];
-CFLAGS = [CFLAGS ' {{ solver_options.ext_fun_compile_flags }}'];
+COMPFLAGS = [COMPFLAGS ' {{ code_gen_options.ext_fun_compile_flags }}'];
+CFLAGS = [CFLAGS ' {{ code_gen_options.ext_fun_compile_flags }}'];
 
 try
     %     mex('-v', '-O', CFLAGS, LDFLAGS, COMPFLAGS, COMPDEFINES, INCS{:}, ...
@@ -391,7 +370,14 @@ sfun_input_names = [sfun_input_names; 'cost_Zu [{{ ns_total }}]'];
 i_in = i_in + 1;
 {%- endif %}
 
-{%- if simulink_opts.inputs.reset_solver %}  {#- reset_solver #}
+{%- if simulink_opts.inputs.reset_solver and simulink_opts.inputs.reset_flags %}  {#- reset_solver with reset flags #}
+input_note = strcat(input_note, num2str(i_in), ') reset_solver - determines if solver should be reset, size [1]\n ');
+sfun_input_names = [sfun_input_names; 'reset_solver [1]'];
+i_in = i_in + 1;
+input_note = strcat(input_note, num2str(i_in), ') reset_flags - flags for resetting the solver. The flags are reset_qp_solver, reset_numerical_values, reset_solver_options, reset_x_to_x0_bar, size [4]\n ');
+sfun_input_names = [sfun_input_names; 'reset_flags [4]'];
+i_in = i_in + 1;
+{%- elif simulink_opts.inputs.reset_solver %}  {#- reset_solver #}
 input_note = strcat(input_note, num2str(i_in), ') reset_solver - determines if iterate is set to all zeros before other initializations (x_init, u_init, pi_init) are set and before solver is called, size [1]\n ');
 sfun_input_names = [sfun_input_names; 'reset_solver [1]'];
 i_in = i_in + 1;
@@ -456,6 +442,15 @@ i_in = i_in + 1;
   {%- endif -%}
 {%- endfor %}
 {%- endif -%}
+
+{# ---- Optional zoRO payload input to zoRO custom_update ---- #}
+{%- if custom_update_filename != "" and simulink_opts.inputs.zoRO_payload %}
+    {%- set port_label = "zoRO_payload" %}
+    {%- set port_size  = zoro_description.data_size %}
+    input_note = strcat(input_note, num2str(i_in), ') {{ port_label }} - vector forwarded to custom_update_function, size [{{ port_size }}]\n ');
+    sfun_input_names = [sfun_input_names; '{{ port_label }} [{{ port_size }}]'];
+    i_in = i_in + 1;
+{%- endif %}
 
 fprintf(input_note)
 
@@ -564,10 +559,44 @@ output_note = strcat(output_note, num2str(i_out), ') SQP iterations\n ');
 sfun_output_names = [sfun_output_names; 'sqp_iter'];
 {%- endif %}
 
+{%- if simulink_opts.outputs.hpipm_lq_sum == 1 %}
+i_out = i_out + 1;
+output_note = strcat(output_note, num2str(i_out), ') number of HPIPM iterations with LQ factorization\n ');
+sfun_output_names = [sfun_output_names; 'hpipm_lq_sum'];
+{%- endif %}
+
+{%- if simulink_opts.outputs.hpipm_itref_c_sum == 1 %}
+i_out = i_out + 1;
+output_note = strcat(output_note, num2str(i_out), ') total number of iterative refinement corrector iterations in HPIPM\n ');
+sfun_output_names = [sfun_output_names; 'hpipm_itref_c_sum'];
+{%- endif %}
+
 {%- if simulink_opts.outputs.parameter_traj == 1 %}
 i_out = i_out + 1;
 output_note = strcat(output_note, num2str(i_out), ') parameter trajectory\n ');
 sfun_output_names = [sfun_output_names; 'parameter_traj [{{ np_total }}]'];
+{%- endif %}
+
+{# ---- Optional P^k output from zoRO custom_update ---- #}
+{%- if custom_update_filename != "" and simulink_opts.outputs.zoRO_Pk_matrices %}
+    {%- set nx0 = dims_0.nx %}
+    {%- set Np  = solver_options.N_horizon + 1 %}
+    {%- set P_size = nx0 * nx0 * Np %}
+    i_out = i_out + 1;
+    output_note = strcat(output_note, num2str(i_out), ...
+        ') P_matrices, concatenation of col-major P^k for k = 0,...,N, size [{{ P_size }}]\n ');
+    sfun_output_names = [sfun_output_names; 'zoRO_Pk [{{ P_size }}]'];
+{%- endif %}
+
+{%- if custom_update_filename != "" and simulink_opts.outputs.zoRO_K_matrices %}
+    {%- set nx0 = dims_0.nx %}
+    {%- set nu0 = dims_0.nu %}
+    {%- set Nk  = solver_options.N_horizon %}
+    {%- set K_size = nu0 * nx0 * Nk %}
+    i_out = i_out + 1;
+    output_note = strcat(output_note, num2str(i_out), ...
+        ') K_matrices, concatenation of col-major K^k for k = 0,...,N-1, size [{{ K_size }}]\n ');
+    sfun_output_names = [sfun_output_names; 'zoRO_Kk [{{ K_size }}]'];
 {%- endif %}
 
 fprintf(output_note)
@@ -582,20 +611,22 @@ add_block('simulink/User-Defined Functions/S-Function', blockPath);
 set_param(blockPath, 'FunctionName', 'acados_solver_sfunction_{{ name }}');
 
 Simulink.Mask.create(blockPath);
+
+display_name = '{{ name }} acados OCP';
 {%- if simulink_opts.show_port_info == 1 %}
-mask_str = sprintf([ ...
-    'global sfun_input_names sfun_output_names\n' ...
-    'for i = 1:length(sfun_input_names)\n' ...
-    '    port_label(''input'', i, sfun_input_names{i})\n' ...
-    'end\n' ...
-    'for i = 1:length(sfun_output_names)\n' ...
-    '    port_label(''output'', i, sfun_output_names{i})\n' ...
-    'end\n' ...
-    'disp("acados OCP")' ...
-]);
+input_labels = '';
+for i = 1:length(sfun_input_names)
+	input_labels = [input_labels, sprintf('port_label(''input'', %d, ''%s'')\n', i, sfun_input_names{i})];
+end
+output_labels = '';
+for i = 1:length(sfun_output_names)
+	output_labels = [output_labels, sprintf('port_label(''output'', %d, ''%s'')\n', i, sfun_output_names{i})];
+end
+mask_str = [input_labels, output_labels, sprintf('disp(''%s'')', display_name)];
 {%- else %}
-mask_str = sprintf('disp("acados OCP")');
+mask_str = sprintf('disp(''%s'')', display_name);
 {%- endif %}
+
 mask = Simulink.Mask.get(blockPath);
 mask.Display = mask_str;
 
@@ -603,16 +634,3 @@ save_system(modelName);
 close_system(modelName);
 disp([newline, 'Created the OCP solver Simulink block in: ', modelName])
 {%- endif %}
-
-% The mask drawing command is:
-% ---
-% global sfun_input_names sfun_output_names
-% for i = 1:length(sfun_input_names)
-%     port_label('input', i, sfun_input_names{i})
-% end
-% for i = 1:length(sfun_output_names)
-%     port_label('output', i, sfun_output_names{i})
-% end
-% ---
-% It can be used by copying it in sfunction/Mask/Edit mask/Icon drawing commands
-%   (you can access it with ctrl+M on the s-function)

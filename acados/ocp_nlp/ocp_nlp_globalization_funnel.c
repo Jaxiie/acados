@@ -3,29 +3,7 @@
  *
  * This file is part of acados.
  *
- * The 2-Clause BSD License
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions are met:
- *
- * 1. Redistributions of source code must retain the above copyright notice,
- * this list of conditions and the following disclaimer.
- *
- * 2. Redistributions in binary form must reproduce the above copyright notice,
- * this list of conditions and the following disclaimer in the documentation
- * and/or other materials provided with the distribution.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
- * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
- * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
- * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
- * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
- * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
- * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
- * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
- * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
- * POSSIBILITY OF SUCH DAMAGE.;
+ * Licensed under the 2-Clause BSD License.
  */
 
 
@@ -246,7 +224,7 @@ void update_funnel_penalty_parameter(ocp_nlp_globalization_funnel_memory *mem,
     print_debug_output("-- Objective Multiplier Update: \n", nlp_opts->print_level, 1);
     print_debug_output_double("left hand side: ", mem->penalty_parameter * predicted_reduction_objective + predicted_reduction_infeasibility, nlp_opts->print_level, 2);
     print_debug_output_double("right hand side: ", opts->penalty_eta * predicted_reduction_infeasibility, nlp_opts->print_level, 2);
-    //TODO(david): What do we do here to make it correct? We would like to avoid numerical noise
+    // TODO(david): What do we do here to make it correct? We would like to avoid numerical noise
     if (predicted_reduction_objective < 0 && predicted_reduction_objective > -1e-4)
     {
         predicted_reduction_objective = 0.0;
@@ -494,7 +472,7 @@ int backtracking_line_search(ocp_nlp_config *config,
         trial_cost = 0.0;
         for(i=0; i<=N; i++)
         {
-            tmp_fun = config->cost[i]->memory_get_fun_ptr(nlp_mem->cost[i]);
+            tmp_fun = config->cost[i]->memory_get(nlp_mem->cost[i], "fun");
             trial_cost += *tmp_fun;
         }
         trial_infeasibility = ocp_nlp_get_l1_infeasibility(config, dims, nlp_mem);

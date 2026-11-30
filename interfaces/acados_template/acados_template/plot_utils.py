@@ -3,30 +3,7 @@
 #
 # This file is part of acados.
 #
-# The 2-Clause BSD License
-#
-# Redistribution and use in source and binary forms, with or without
-# modification, are permitted provided that the following conditions are met:
-#
-# 1. Redistributions of source code must retain the above copyright notice,
-# this list of conditions and the following disclaimer.
-#
-# 2. Redistributions in binary form must reproduce the above copyright notice,
-# this list of conditions and the following disclaimer in the documentation
-# and/or other materials provided with the distribution.
-#
-# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-# AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-# ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
-# LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-# CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-# SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-# INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-# CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-# ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-# POSSIBILITY OF SUCH DAMAGE.;
-#
+# Licensed under the 2-Clause BSD License.
 
 
 import shutil
@@ -34,6 +11,7 @@ import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
 
+from matplotlib.colors import LinearSegmentedColormap
 from typing import Optional, List
 
 def latexify_plot() -> None:
@@ -135,6 +113,8 @@ def plot_trajectories(
     fig_filename=None,
     x_min=None,
     x_max=None,
+    t_min=None,
+    t_max=None,
     title=None,
     idxpx=None,
     idxpu=None,
@@ -148,6 +128,9 @@ def plot_trajectories(
     bbox_to_anchor = None,
     ncol_legend = 2,
     figsize=None,
+    hide_y_tick_labels: bool = False,
+    legend_loc="lower center",
+    idx_legend_subplot: Optional[int] = None,
     show_plot: bool = True,
     latexify: bool = True,
 ):
@@ -202,6 +185,15 @@ def plot_trajectories(
     if title is not None:
         axes[0].set_title(title)
 
+    if hide_y_tick_labels:
+        for ax in axes:
+            ax.tick_params(axis='y', which='both', labelleft=False)
+
+    if t_min is None:
+        t_min = min([time_traj[0] for time_traj in time_traj_list])
+    if t_max is None:
+        t_max = max([time_traj[-1] for time_traj in time_traj_list])
+
     for i in idxpx:
         isubplot = idxpx.index(i)
         for x_traj, time_traj, label, color, linestyle, alpha in zip(x_traj_list, time_traj_list, labels_list, color_list, linestyle_list, alpha_list):
@@ -219,16 +211,19 @@ def plot_trajectories(
             )
         axes[isubplot].set_ylabel(x_labels[i])
         axes[isubplot].grid()
-        axes[isubplot].set_xlim(time_traj_list[0][0], time_traj_list[0][-1])
+
+        axes[isubplot].set_xlim(t_min, t_max)
 
         if i in idx_xlogy:
             axes[isubplot].set_yscale('log')
 
         if x_min is not None:
-            axes[isubplot].set_ylim(bottom=x_min[i])
+            if x_min[i] is not None:
+                axes[isubplot].set_ylim(bottom=x_min[i])
 
         if x_max is not None:
-            axes[isubplot].set_ylim(top=x_max[i])
+            if x_max[i] is not None:
+                axes[isubplot].set_ylim(top=x_max[i])
 
     for i in idxpu:
         if single_column:
@@ -262,13 +257,16 @@ def plot_trajectories(
     if not single_column:
         axes[nxpx-1].set_xlabel(time_label)
 
+    if idx_legend_subplot is None:
+        idx_legend_subplot = nxpx+nxpu-1
+
     if bbox_to_anchor is None and single_column:
-        bbox_to_anchor=(0.5, -0.75)
+        bbox_to_anchor=None # (0.5, -0.75)
     elif bbox_to_anchor is None:
         bbox_to_anchor=(0.5, -1.5)
 
     if show_legend:
-        axes[nxpx+nxpu-1].legend(loc="lower center", ncol=ncol_legend, bbox_to_anchor=bbox_to_anchor)
+        axes[idx_legend_subplot].legend(loc=legend_loc, ncol=ncol_legend, bbox_to_anchor=bbox_to_anchor)
 
     fig.align_ylabels()
     # fig.tight_layout()
@@ -283,3 +281,30 @@ def plot_trajectories(
 
     if show_plot:
         plt.show()
+
+    return fig
+
+
+def create_acados_cmap():
+    return LinearSegmentedColormap.from_list(
+        "acados",
+        [
+            "#230B18",  # dark burgundy
+            "#7A247D",  # purple
+            "#6250A1",  # violet
+            "#2C71B8",  # blue
+            "#3BB5E4",  # light blue
+        ]
+    )
+
+
+def get_acados_colors(n: int, discard_first: bool = True):
+    """
+    Return n colors sampled uniformly from the acados colormap.
+    By default first color is discarded, since it is very dark, close to black.
+    """
+    cmap = create_acados_cmap()
+    n_offset = 1 if discard_first else 0
+
+    positions = np.linspace(0, 1, n+n_offset)
+    return [cmap(p) for p in positions[n_offset:]]

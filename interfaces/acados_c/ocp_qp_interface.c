@@ -3,29 +3,7 @@
  *
  * This file is part of acados.
  *
- * The 2-Clause BSD License
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions are met:
- *
- * 1. Redistributions of source code must retain the above copyright notice,
- * this list of conditions and the following disclaimer.
- *
- * 2. Redistributions in binary form must reproduce the above copyright notice,
- * this list of conditions and the following disclaimer in the documentation
- * and/or other materials provided with the distribution.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
- * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
- * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
- * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
- * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
- * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
- * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
- * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
- * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
- * POSSIBILITY OF SUCH DAMAGE.;
+ * Licensed under the 2-Clause BSD License.
  */
 
 
@@ -35,9 +13,15 @@
 #include <assert.h>
 #include <stdlib.h>
 #include <string.h>
-// acados_c
 
+// hpipm
+#include "hpipm/include/hpipm_d_ocp_qp_sol.h"
+
+
+// acados
 #include "acados/utils/mem.h"
+#include "acados/utils/print.h"
+
 
 #include "acados/dense_qp/dense_qp_hpipm.h"
 #include "acados/ocp_qp/ocp_qp_xcond_solver.h"
@@ -54,6 +38,7 @@
 
 #ifdef ACADOS_WITH_DAQP
 #include "acados/dense_qp/dense_qp_daqp.h"
+#include "acados/ocp_qp/ocp_qp_daqp.h"
 #endif
 
 #include "acados/ocp_qp/ocp_qp_hpipm.h"
@@ -77,6 +62,7 @@
 #ifdef ACADOS_WITH_CLARABEL
 #include "acados/ocp_qp/ocp_qp_clarabel.h"
 #endif
+
 
 
 
@@ -127,6 +113,13 @@ void ocp_qp_xcond_solver_config_initialize_from_plan(
             ocp_qp_partial_condensing_config_initialize_default(solver_config->xcond);
             break;
 #endif
+#ifdef ACADOS_WITH_DAQP
+        case PARTIAL_CONDENSING_DAQP:
+            ocp_qp_xcond_solver_config_initialize_default(solver_config);
+            ocp_qp_daqp_config_initialize_default(solver_config->qp_solver);
+            ocp_qp_partial_condensing_config_initialize_default(solver_config->xcond);
+            break;
+#endif
         case FULL_CONDENSING_HPIPM:
             ocp_qp_xcond_solver_config_initialize_default(solver_config);
             dense_qp_hpipm_config_initialize_default(solver_config->qp_solver);
@@ -174,6 +167,86 @@ void ocp_qp_xcond_solver_config_initialize_from_plan(
     return;
 }
 
+
+ocp_qp_xcond_solver_config *ocp_qp_xcond_solver_config_create_from_name(const char *solver_name)
+{
+    ocp_qp_solver_plan_t plan;
+
+    if (!strcmp(solver_name, "PARTIAL_CONDENSING_HPIPM"))
+    {
+        plan.qp_solver = PARTIAL_CONDENSING_HPIPM;
+    }
+    else if (!strcmp(solver_name, "FULL_CONDENSING_HPIPM"))
+    {
+        plan.qp_solver = FULL_CONDENSING_HPIPM;
+    }
+#ifdef ACADOS_WITH_HPMPC
+    else if (!strcmp(solver_name, "PARTIAL_CONDENSING_HPMPC"))
+    {
+        plan.qp_solver = PARTIAL_CONDENSING_HPMPC;
+    }
+#endif
+#ifdef ACADOS_WITH_OOQP
+    else if (!strcmp(solver_name, "PARTIAL_CONDENSING_OOQP"))
+    {
+        plan.qp_solver = PARTIAL_CONDENSING_OOQP;
+    }
+    else if (!strcmp(solver_name, "FULL_CONDENSING_OOQP"))
+    {
+        plan.qp_solver = FULL_CONDENSING_OOQP;
+    }
+#endif
+#ifdef ACADOS_WITH_OSQP
+    else if (!strcmp(solver_name, "PARTIAL_CONDENSING_OSQP"))
+    {
+        plan.qp_solver = PARTIAL_CONDENSING_OSQP;
+    }
+#endif
+#ifdef ACADOS_WITH_CLARABEL
+    else if (!strcmp(solver_name, "PARTIAL_CONDENSING_CLARABEL"))
+    {
+        plan.qp_solver = PARTIAL_CONDENSING_CLARABEL;
+    }
+#endif
+#ifdef ACADOS_WITH_QPDUNES
+    else if (!strcmp(solver_name, "PARTIAL_CONDENSING_QPDUNES"))
+    {
+        plan.qp_solver = PARTIAL_CONDENSING_QPDUNES;
+    }
+#endif
+#ifdef ACADOS_WITH_QPOASES
+    else if (!strcmp(solver_name, "FULL_CONDENSING_QPOASES"))
+    {
+        plan.qp_solver = FULL_CONDENSING_QPOASES;
+    }
+#endif
+#ifdef ACADOS_WITH_DAQP
+    else if (!strcmp(solver_name, "FULL_CONDENSING_DAQP"))
+    {
+        plan.qp_solver = FULL_CONDENSING_DAQP;
+    }
+    else if (!strcmp(solver_name, "PARTIAL_CONDENSING_DAQP"))
+    {
+        plan.qp_solver = PARTIAL_CONDENSING_DAQP;
+    }
+#endif
+#ifdef ACADOS_WITH_QORE
+    else if (!strcmp(solver_name, "FULL_CONDENSING_QORE"))
+    {
+        plan.qp_solver = FULL_CONDENSING_QORE;
+    }
+#endif
+    else
+    {
+        printf("\nerror: ocp_qp_xcond_solver_plan_set: unsupported qp_solver %s\n", solver_name);
+        printf("This might happen, if acados was not compiled with the specified QP solver.\n");
+        plan.qp_solver = INVALID_QP_SOLVER;
+    }
+
+    ocp_qp_xcond_solver_config *config = ocp_qp_xcond_solver_config_create(plan);
+
+    return config;
+}
 
 
 ocp_qp_xcond_solver_config *ocp_qp_xcond_solver_config_create(ocp_qp_solver_plan_t plan)
@@ -230,6 +303,15 @@ ocp_qp_xcond_solver_dims *ocp_qp_xcond_solver_dims_create(ocp_qp_xcond_solver_co
 }
 
 
+
+void ocp_qp_xcond_solver_dims_set(void *config_, ocp_qp_xcond_solver_dims *dims,
+                                  int stage, const char *field, int* value)
+{
+    // NOTE: just a wrapper to have the function in the interface
+    ocp_qp_xcond_solver_dims_set_(config_, dims, stage, field, value);
+}
+
+
 ocp_qp_xcond_solver_dims *ocp_qp_xcond_solver_dims_create_from_ocp_qp_dims(
     ocp_qp_xcond_solver_config *config, ocp_qp_dims *dims)
 {
@@ -262,6 +344,9 @@ ocp_qp_xcond_solver_dims *ocp_qp_xcond_solver_dims_create_from_ocp_qp_dims(
         ocp_qp_xcond_solver_dims_set_(config, solver_dims, i, "nge", &tmp_int);
     }
 
+    ocp_qp_dims_get(config, dims, 0, "with_sparsity", &tmp_int);
+    ocp_qp_xcond_solver_dims_set_(config, solver_dims, 0, "with_sparsity", &tmp_int);
+
     return solver_dims;
 }
 
@@ -274,6 +359,14 @@ void ocp_qp_xcond_solver_dims_free(ocp_qp_xcond_solver_dims *dims)
 
 
 /* in */
+
+ocp_qp_in *ocp_qp_in_create_from_xcond_dims(ocp_qp_xcond_solver_dims *dims)
+{
+    ocp_qp_dims *orig_dims = dims->orig_dims;
+    ocp_qp_in *in = ocp_qp_in_create(orig_dims);
+
+    return in;
+}
 
 ocp_qp_in *ocp_qp_in_create(ocp_qp_dims *dims)
 {
@@ -290,7 +383,18 @@ ocp_qp_in *ocp_qp_in_create(ocp_qp_dims *dims)
 void ocp_qp_in_set(ocp_qp_xcond_solver_config *config, ocp_qp_in *in,
                    int stage, char *field, void *value)
 {
-    d_ocp_qp_set(field, stage, value, in);
+    // sparsity pattern fields are <matrix>_sparsity with matrix in {A, B, Q, S, R, C, D}
+    if (field[0] != '\0' && field[1] == '_' && !strcmp(field + 1, "_sparsity") && strchr("ABQSRCD", field[0]) != NULL)
+    {
+        // the sparsity pattern is a QP, set the matrix of the same name there
+        char matrix[2] = {field[0], '\0'};
+        d_ocp_qp_set(matrix, stage, value, ocp_qp_in_get_sparsity_pattern(in));
+        ((qp_in_info *) in->misc)->sparsity_pattern_updated = 1;
+    }
+    else
+    {
+        d_ocp_qp_set(field, stage, value, in);
+    }
 }
 
 
@@ -303,6 +407,15 @@ void ocp_qp_in_free(void *in_)
 
 
 /* out */
+
+
+ocp_qp_out *ocp_qp_out_create_from_xcond_dims(ocp_qp_xcond_solver_dims *dims)
+{
+    ocp_qp_dims *orig_dims = dims->orig_dims;
+    ocp_qp_out *out = ocp_qp_out_create(orig_dims);
+
+    return out;
+}
 
 ocp_qp_out *ocp_qp_out_create(ocp_qp_dims *dims)
 {
@@ -323,12 +436,43 @@ void ocp_qp_out_free(void *out_)
 }
 
 
-void ocp_qp_out_get(ocp_qp_out *out, const char *field, void *value)
+void ocp_qp_out_get(ocp_qp_out *out, int stage, const char *field, void *value)
 {
     if (!strcmp(field, "qp_info"))
     {
         qp_info **ptr = value;
         *ptr = out->misc;
+    }
+    else if (!strcmp(field, "x"))
+    {
+        double *double_values = value;
+        d_ocp_qp_sol_get_x(stage, out, double_values);
+    }
+    else if (!strcmp(field, "u"))
+    {
+        double *double_values = value;
+        d_ocp_qp_sol_get_u(stage, out, double_values);
+    }
+    else if (!strcmp(field, "sl"))
+    {
+        double *double_values = value;
+        d_ocp_qp_sol_get_sl(stage, out, double_values);
+    }
+    else if (!strcmp(field, "su"))
+    {
+        double *double_values = value;
+        d_ocp_qp_sol_get_su(stage, out, double_values);
+    }
+    else if (!strcmp(field, "pi"))
+    {
+        double *double_values = value;
+        d_ocp_qp_sol_get_pi(stage, out, double_values);
+    }
+    else if (!strcmp(field, "lam"))
+    {
+        double *double_values = value;
+        blasfeo_unpack_dvec(2 * (out->dim->nb[stage] + out->dim->ng[stage] + out->dim->ns[stage]), &out->lam[stage], 0, double_values, 1);
+        // NOTE: d_ocp_qp_sol_get_lam does not exist, only d_ocp_qp_sol_get_lam_lbu, ...
     }
     else
     {
@@ -406,7 +550,7 @@ ocp_qp_solver *ocp_qp_assign(ocp_qp_xcond_solver_config *config, ocp_qp_xcond_so
 }
 
 
-
+// TODO: rename to xcond!?
 ocp_qp_solver *ocp_qp_create(ocp_qp_xcond_solver_config *config,
                              ocp_qp_xcond_solver_dims *dims, void *opts_)
 {
@@ -430,6 +574,44 @@ int ocp_qp_solve(ocp_qp_solver *solver, ocp_qp_in *qp_in, ocp_qp_out *qp_out)
                                     solver->opts, solver->mem, solver->work);
 }
 
+void ocp_qp_xcond_solver_get_scalar(ocp_qp_solver *solver, ocp_qp_out *qp_out, const char *field, void* value)
+{
+    qp_info *info;
+
+    ocp_qp_out_get(qp_out, 0, "qp_info", &info);
+
+    if (!strcmp(field, "time_tot"))
+    {
+        double *double_values = value;
+        double_values[0] = info->total_time;
+    }
+    else if (!strcmp(field, "time_cond"))
+    {
+        double *double_values = value;
+        double_values[0] = info->condensing_time;
+        // TODO: check if other timers in info are used and correct.
+    }
+    else
+    {
+        solver->config->memory_get(solver->config, solver->mem, field, value);
+    }
+
+}
+
+void ocp_qp_solver_get_stats(ocp_qp_solver *solver, void* value, const char * solver_name)
+{
+    int iter;
+    double *stat;
+    int stat_m;
+
+    solver->config->memory_get(solver->config, solver->mem, "iter", &iter);
+    solver->config->memory_get(solver->config, solver->mem, "stat", &stat);
+    solver->config->memory_get(solver->config, solver->mem, "stat_m", &stat_m);
+
+    double *double_values = value;
+        for (int i = 0; i < stat_m * (iter+1); i++)
+            double_values[i] = stat[i];
+}
 
 void ocp_qp_solver_destroy(ocp_qp_solver *solver)
 {

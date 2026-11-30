@@ -3,44 +3,21 @@
 #
 # This file is part of acados.
 #
-# The 2-Clause BSD License
-#
-# Redistribution and use in source and binary forms, with or without
-# modification, are permitted provided that the following conditions are met:
-#
-# 1. Redistributions of source code must retain the above copyright notice,
-# this list of conditions and the following disclaimer.
-#
-# 2. Redistributions in binary form must reproduce the above copyright notice,
-# this list of conditions and the following disclaimer in the documentation
-# and/or other materials provided with the distribution.
-#
-# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-# AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-# ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
-# LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-# CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-# SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-# INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-# CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-# ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-# POSSIBILITY OF SUCH DAMAGE.;
-#
+# Licensed under the 2-Clause BSD License.
 
 import os
 import warnings, inspect
 
 from deprecated.sphinx import deprecated
-from .utils import check_if_nparray_and_flatten, cast_to_1d_nparray, use_int_or_cast_to_1d_nparray
+from .utils import check_if_nparray_and_flatten, use_int_or_cast_to_1d_nparray
 
-INTEGRATOR_TYPES = ('ERK', 'IRK', 'GNSF', 'DISCRETE', 'LIFTED_IRK')
-COLLOCATION_TYPES = ('GAUSS_RADAU_IIA', 'GAUSS_LEGENDRE', 'EXPLICIT_RUNGE_KUTTA')
+INTEGRATOR_TYPES = ('ERK', 'ERK_WITH_COST', 'IRK', 'GNSF', 'DISCRETE', 'LIFTED_IRK')
+COLLOCATION_TYPES = ('GAUSS_RADAU_IIA', 'GAUSS_LEGENDRE', 'EXPLICIT_RUNGE_KUTTA', 'SDIRK', 'ESDIRK', 'DIRK')
 COST_DISCRETIZATION_TYPES = ('EULER', 'INTEGRATOR')
 
 class AcadosOcpOptions:
     """
-    class containing the description of the solver options
+    Class containing the description of the solver options.
     """
     def __init__(self):
         self.__hessian_approx = 'GAUSS_NEWTON'
@@ -65,6 +42,7 @@ class AcadosOcpOptions:
         self.__sim_method_newton_iter = 3
         self.__sim_method_newton_tol = 0.0
         self.__sim_method_jac_reuse = 0
+        self.__sim_method_exploit_singly_implicit = True
         self.__shooting_nodes = None
         self.__time_steps = None
         self.__cost_scaling = None
@@ -82,6 +60,8 @@ class AcadosOcpOptions:
         self.__qp_solver_ric_alg = 1
         self.__qp_solver_mu0 = 0.0
         self.__qp_solver_t0_init = 2
+        self.__qp_solver_itref_corr_max = -1
+        self.__qp_solver_lq_fact = -1
         self.__tau_min = 0.0
         self.__solution_sens_qp_t_lam_min = 1e-9
         self.__rti_log_residuals = 0
@@ -131,8 +111,6 @@ class AcadosOcpOptions:
         self.__globalization_full_step_dual = None
         self.__globalization_eps_sufficient_descent = None
         self.__hpipm_mode = 'BALANCE'
-        self.__with_solution_sens_wrt_params = False
-        self.__with_value_sens_wrt_params = False
         self.__as_rti_iter = 1
         self.__as_rti_level = 4
         self.__with_adaptive_levenberg_marquardt = False
@@ -145,9 +123,17 @@ class AcadosOcpOptions:
         self.__store_iterates: bool = False
         self.__timeout_max_time = 0.
         self.__timeout_heuristic = 'LAST'
-        self.__sens_forw_p = False
+        self.__with_anderson_acceleration: bool = False
+        self.__anderson_activation_threshold: float = 1e1
 
-        # TODO: move those out? they are more about generation than about the acados OCP solver.
+        self.__custom_update_copy = True
+        self.__custom_templates = []
+        self.__custom_update_header_filename = ''
+        self.__custom_update_filename = ''
+
+        self.__with_batch_functionality: bool = False
+
+        # TODO: remove those once deprecated fields are removed
         env = os.environ
         self.__ext_fun_compile_flags = '-O2' if 'ACADOS_EXT_FUN_COMPILE_FLAGS' not in env else env['ACADOS_EXT_FUN_COMPILE_FLAGS']
         self.__ext_fun_expand_constr = False
@@ -156,14 +142,9 @@ class AcadosOcpOptions:
         self.__ext_fun_expand_dyn = False
         self.__model_external_shared_lib_dir = None
         self.__model_external_shared_lib_name = None
-        self.__custom_update_filename = ''
-        self.__custom_update_header_filename = ''
-        self.__custom_templates = []
-        self.__custom_update_copy = True
-        self.__num_threads_in_batch_solve: int = 1
-        self.__with_batch_functionality: bool = False
-        self.__with_anderson_acceleration: bool = False
-        self.__anderson_activation_threshold: float = 1e1
+        self.__sens_forw_p = False
+        self.__with_solution_sens_wrt_params = False
+        self.__with_value_sens_wrt_params = False
 
 
     @property
@@ -178,7 +159,8 @@ class AcadosOcpOptions:
             'PARTIAL_CONDENSING_QPDUNES',
             'PARTIAL_CONDENSING_OSQP',
             'PARTIAL_CONDENSING_CLARABEL',
-            'FULL_CONDENSING_DAQP')
+            'FULL_CONDENSING_DAQP',
+            'PARTIAL_CONDENSING_DAQP')
 
         Default: 'PARTIAL_CONDENSING_HPIPM'.
 
@@ -242,7 +224,7 @@ class AcadosOcpOptions:
         qp_solvers = ('PARTIAL_CONDENSING_HPIPM', \
                 'FULL_CONDENSING_QPOASES', 'FULL_CONDENSING_HPIPM', \
                 'PARTIAL_CONDENSING_QPDUNES', 'PARTIAL_CONDENSING_OSQP', 'PARTIAL_CONDENSING_CLARABEL', \
-                'FULL_CONDENSING_DAQP')
+                'FULL_CONDENSING_DAQP', 'PARTIAL_CONDENSING_DAQP')
         if qp_solver in qp_solvers:
             self.__qp_solver = qp_solver
         else:
@@ -251,6 +233,7 @@ class AcadosOcpOptions:
 
 
     @property
+    @deprecated(version="0.5.4", reason="Use AcadosOcp.code_gen_options.ext_fun_compile_flags instead.")
     def ext_fun_compile_flags(self):
         """
         String with compiler flags for external function compilation.
@@ -266,6 +249,7 @@ class AcadosOcpOptions:
             raise TypeError('Invalid ext_fun_compile_flags value, expected a string.\n')
 
     @property
+    @deprecated(version="0.5.4", reason="Use AcadosOcp.code_gen_options.ext_fun_expand_constr instead.")
     def ext_fun_expand_constr(self):
         """
         Flag indicating whether CasADi.MX should be expanded to CasADi.SX before code generation for constraint functions.
@@ -280,6 +264,7 @@ class AcadosOcpOptions:
         self.__ext_fun_expand_constr = ext_fun_expand_constr
 
     @property
+    @deprecated(version="0.5.4", reason="Use AcadosOcp.code_gen_options.ext_fun_expand_cost instead.")
     def ext_fun_expand_cost(self):
         """
         Flag indicating whether CasADi.MX should be expanded to CasADi.SX before code generation for cost functions.
@@ -294,6 +279,7 @@ class AcadosOcpOptions:
         self.__ext_fun_expand_cost = ext_fun_expand_cost
 
     @property
+    @deprecated(version="0.5.4", reason="Use AcadosOcp.code_gen_options.ext_fun_expand_dyn instead.")
     def ext_fun_expand_dyn(self):
         """
         Flag indicating whether CasADi.MX should be expanded to CasADi.SX before code generation for dynamics functions.
@@ -308,6 +294,7 @@ class AcadosOcpOptions:
         self.__ext_fun_expand_dyn = ext_fun_expand_dyn
 
     @property
+    @deprecated(version="0.5.4", reason="Use AcadosOcp.code_gen_options.ext_fun_expand_precompute instead.")
     def ext_fun_expand_precompute(self):
         """
         Flag indicating whether CasADi.MX should be expanded to CasADi.SX before code generation for the precompute function.
@@ -325,12 +312,12 @@ class AcadosOcpOptions:
     def custom_update_filename(self):
         """
         Filename of the custom C function to update solver data and parameters in between solver calls.
-        Compare also `AcadosOcpOptions.custom_update_header_filename`.
+        Compare also :py:attr:`custom_update_header_filename`.
 
         This file has to implement the functions
-        int custom_update_init_function([model.name]_solver_capsule* capsule);
-        int custom_update_function([model.name]_solver_capsule* capsule, double* data, int data_len);
-        int custom_update_terminate_function([model.name]_solver_capsule* capsule);
+        int custom_update_init_function([name]_solver_capsule* capsule);
+        int custom_update_function([name]_solver_capsule* capsule, double* data, int data_len);
+        int custom_update_terminate_function([name]_solver_capsule* capsule);
 
 
         Default: ''.
@@ -375,23 +362,23 @@ class AcadosOcpOptions:
         """
         Header filename of the custom C function to update solver data and parameters in between solver calls.
 
-        This file has to declare the custom_update functions and look as follows:
+        This file has to declare the custom_update functions and look as follows::
 
-        `// Called at the end of solver creation.`
+            // Called at the end of solver creation.
 
-        `// This is allowed to allocate memory and store the pointer to it into capsule->custom_update_memory.`
+            // This is allowed to allocate memory and store the pointer to it into capsule->custom_update_memory.
 
-        `int custom_update_init_function([model.name]_solver_capsule* capsule);`
+            int custom_update_init_function([name]_solver_capsule* capsule);
 
-        `// Custom update function that can be called between solver calls`
+            // Custom update function that can be called between solver calls
 
-        `int custom_update_function([model.name]_solver_capsule* capsule, double* data, int data_len);`
+            int custom_update_function([name]_solver_capsule* capsule, double* data, int data_len);
 
-        `// Called just before destroying the solver.`
+            // Called just before destroying the solver.
 
-        `// Responsible to free allocated memory, stored at capsule->custom_update_memory.`
+            // Responsible to free allocated memory, stored at capsule->custom_update_memory.
 
-        `int custom_update_terminate_function([model.name]_solver_capsule* capsule);`
+            int custom_update_terminate_function([name]_solver_capsule* capsule);
 
         Default: ''.
         """
@@ -408,7 +395,7 @@ class AcadosOcpOptions:
     def custom_update_copy(self):
         """
         Boolean;
-        If True, the custom update function files are copied into the `code_export_directory`.
+        If True, the custom update function files are copied into the ``code_export_directory``.
         """
         return self.__custom_update_copy
 
@@ -438,16 +425,46 @@ class AcadosOcpOptions:
     @hpipm_mode.setter
     def hpipm_mode(self, hpipm_mode):
         hpipm_modes = ('BALANCE', 'SPEED_ABS', 'SPEED', 'ROBUST')
-        if hpipm_mode in hpipm_modes:
-            self.__hpipm_mode = hpipm_mode
-        else:
+        if hpipm_mode not in hpipm_modes:
             raise ValueError('Invalid hpipm_mode value. Possible values are:\n\n' \
                     + ',\n'.join(hpipm_modes) + '.\n\nYou have: ' + hpipm_mode + '.\n\n')
+        self.__hpipm_mode = hpipm_mode
+
+    @property
+    def qp_solver_itref_corr_max(self):
+        """Maximum HPIPM iterative refinement steps for the corrector.
+
+        Default: -1, which uses the value selected by hpipm_mode.
+        """
+        return self.__qp_solver_itref_corr_max
+
+    @qp_solver_itref_corr_max.setter
+    def qp_solver_itref_corr_max(self, value):
+        if type(value) is int and value >= -1:
+            self.__qp_solver_itref_corr_max = value
+        else:
+            raise ValueError('Invalid qp_solver_itref_corr_max value. Expected -1 or a nonnegative integer.')
+
+    @property
+    def qp_solver_lq_fact(self):
+        """HPIPM factorization strategy: 0 syrk+potrf, 1 mixed, 2 LQ.
+
+        Default: -1, which uses the value selected by hpipm_mode.
+        """
+        return self.__qp_solver_lq_fact
+
+    @qp_solver_lq_fact.setter
+    def qp_solver_lq_fact(self, value):
+        if type(value) is int and value in (-1, 0, 1, 2):
+            self.__qp_solver_lq_fact = value
+        else:
+            raise ValueError('Invalid qp_solver_lq_fact value. Expected one of -1, 0, 1, or 2.')
 
     @property
     def hessian_approx(self):
         """Hessian approximation.
         String in ('GAUSS_NEWTON', 'EXACT').
+        NOTE: With algebraic states z and external costs, the exact Hessian is H = d2l_dxu2 + dz_dux.T * d2l_dz2 * dz_dux + d2l_dux_dz * dz_dux + (d2l_dux_dz * dz_dux).T. We omit the term d2z_dux2!
         Default: 'GAUSS_NEWTON'.
         """
         return self.__hessian_approx
@@ -465,7 +482,7 @@ class AcadosOcpOptions:
     def integrator_type(self):
         """
         Integrator type.
-        String in ('ERK', 'IRK', 'GNSF', 'DISCRETE', 'LIFTED_IRK').
+        String in ('ERK', 'ERK_WITH_COST', 'IRK', 'GNSF', 'DISCRETE', 'LIFTED_IRK').
         Default: 'ERK'.
         """
         return self.__integrator_type
@@ -502,7 +519,7 @@ class AcadosOcpOptions:
         Default: 'FIXED_STEP'.
 
         - FIXED_STEP: performs steps with a given step length, see option globalization_fixed_step_length
-        - MERIT_BACKTRACKING: performs a merit function based backtracking line search following Following Leineweber1999, Section "3.5.1 Line Search Globalization"
+        - MERIT_BACKTRACKING: performs a merit function based backtracking line search following Leineweber1999, Section "3.5.1 Line Search Globalization"
         - FUNNEL_L1PEN_LINESEARCH: following "A Unified Funnel Restoration SQP Algorithm" by Kiessling et al.
             https://arxiv.org/pdf/2409.09208
             NOTE: preliminary implementation
@@ -520,13 +537,16 @@ class AcadosOcpOptions:
 
     @property
     def collocation_type(self):
-        """Collocation type: only relevant for implicit integrators
-        -- string in {'GAUSS_RADAU_IIA', 'GAUSS_LEGENDRE', 'EXPLICIT_RUNGE_KUTTA'}.
+        """Collocation type (only relevant for implicit integrators).
+
+        Valid values are: ('GAUSS_RADAU_IIA', 'GAUSS_LEGENDRE', 'EXPLICIT_RUNGE_KUTTA', 'SDIRK', 'ESDIRK', 'DIRK').
 
         Default: GAUSS_LEGENDRE.
 
-        .. note:: GAUSS_LEGENDRE tableaus yield integration methods that are A-stable, but not L-stable and have order `2 * num_stages`,
-        .. note:: GAUSS_RADAU_IIA tableaus yield integration methods that are L-stable and have order `2 * num_stages - 1`.
+        .. note:: GAUSS_LEGENDRE tableaus yield integration methods that are A-stable, but not L-stable and have order ``2 * num_stages``.
+
+        .. note:: GAUSS_RADAU_IIA tableaus yield integration methods that are L-stable and have order ``2 * num_stages - 1``.
+
         .. note:: EXPLICIT_RUNGE_KUTTA tableaus can be used for comparisons of ERK and IRK to ensure correctness, but are only recommended with ERK for users.
         """
         return self.__collocation_type
@@ -620,7 +640,7 @@ class AcadosOcpOptions:
         Default: "NO_OBJECTIVE_SCALING".
 
         - NO_OBJECTIVE_SCALING: no scaling of the objective
-        - OBJECTIVE_GERSHGORIN: estimate max. abs. eigenvalue using Gershgorin circles as `max_abs_eig`, then sets the objective scaling factor as `obj_factor = min(1.0, qpscaling_ub_max_abs_eig/max_abs_eig)`
+        - OBJECTIVE_GERSHGORIN: estimate max. abs. eigenvalue using Gershgorin circles as ``max_abs_eig``, then sets the objective scaling factor as ``obj_factor = min(1.0, qpscaling_ub_max_abs_eig/max_abs_eig)``
         """
         return self.__qpscaling_scale_objective
 
@@ -638,7 +658,7 @@ class AcadosOcpOptions:
         Default: "NO_CONSTRAINT_SCALING".
 
         - NO_CONSTRAINT_SCALING: no scaling of the constraints
-        - INF_NORM: scales each constraint except simple bounds by factor `1.0 / max(inf_norm_coeff, inf_norm_constraint_bound)`, such that the inf-norm of the constraint coefficients and bounds is <= 1.0.
+        - INF_NORM: scales each constraint except simple bounds by factor ``1.0 / max(inf_norm_coeff, inf_norm_constraint_bound)``, such that the inf-norm of the constraint coefficients and bounds is <= 1.0.
         Slack penalties are adjusted accordingly to get an equivalent solution.
         First, the cost is scaled, then the constraints.
         """
@@ -657,21 +677,21 @@ class AcadosOcpOptions:
         Strategy for setting the QP tolerances in the NLP solver.
         String in ["ADAPTIVE_CURRENT_RES_JOINT", "ADAPTIVE_QPSCALING", "FIXED_QP_TOL"]
 
-        - FIXED_QP_TOL: uses the fixed QP solver tolerances set by the properties `qp_solver_tol_stat`, `qp_solver_tol_eq`, `qp_solver_tol_ineq`, `qp_solver_tol_comp`, only this was implemented in acados <= v0.5.0.
+        - FIXED_QP_TOL: uses the fixed QP solver tolerances set by the properties ``qp_solver_tol_stat``, ``qp_solver_tol_eq``, ``qp_solver_tol_ineq``, ``qp_solver_tol_comp``, only this was implemented in acados <= v0.5.0.
 
         - ADAPTIVE_CURRENT_RES_JOINT: uses the current NLP residuals to set the QP tolerances in a joint manner.
         The QP tolerances are set as follows:
-            1) `tmp_tol_* = MIN(nlp_qp_tol_reduction_factor * inf_norm_res_*, 1e-2)`
-            2) `joint_tol = MAX(tmp_tol_* for all * in ['stat', 'eq', 'ineq', 'comp'])`
-            3) `tol_* = MAX(joint_tol, nlp_qp_tol_safety_factor * nlp_solver_tol_*)`
+            1) ``tmp_tol_* = MIN(nlp_qp_tol_reduction_factor * inf_norm_res_*, 1e-2)``
+            2) ``joint_tol = MAX(tmp_tol_* for all * in ['stat', 'eq', 'ineq', 'comp'])``
+            3) ``tol_* = MAX(joint_tol, nlp_qp_tol_safety_factor * nlp_solver_tol_*)``
 
         - ADAPTIVE_QPSCALING: adapts the QP tolerances based on the QP scaling factors, to make NLP residuals converge to desired tolerances, if it can be achieved.
         The QP tolerances are set as follows:
-            1) `qp_tol_stat = nlp_qp_tol_safety_factor * nlp_solver_tol_stat * MIN(objective_scaling_factor, min_constraint_scaling);`
-            2) `qp_tol_eq = nlp_qp_tol_safety_factor * nlp_solver_tol_eq`
-            3) `qp_tol_ineq = nlp_qp_tol_safety_factor * nlp_solver_tol_ineq * min_constraint_scaling`
-            4) `qp_tol_comp = nlp_qp_tol_safety_factor * nlp_solver_tol_comp * min_constraint_scaling`
-            5) cap all QP tolerances to a minimum of `nlp_qp_tol_min_*`.
+            1) ``qp_tol_stat = nlp_qp_tol_safety_factor * nlp_solver_tol_stat * MIN(objective_scaling_factor, min_constraint_scaling);``
+            2) ``qp_tol_eq = nlp_qp_tol_safety_factor * nlp_solver_tol_eq``
+            3) ``qp_tol_ineq = nlp_qp_tol_safety_factor * nlp_solver_tol_ineq * min_constraint_scaling``
+            4) ``qp_tol_comp = nlp_qp_tol_safety_factor * nlp_solver_tol_comp * min_constraint_scaling``
+            5) cap all QP tolerances to a minimum of ``nlp_qp_tol_min_*``.
 
         Default: "FIXED_QP_TOL".
         """
@@ -705,6 +725,7 @@ class AcadosOcpOptions:
         Used to ensure qp_tol* = nlp_qp_tol_safety_factor * nlp_solver_tol_* when approaching the NLP solution.
         Often QPs should be solved to a higher accuracy than the NLP solver tolerances, to ensure convergence of the NLP solver.
         Used in the ADAPTIVE_CURRENT_RES_JOINT, ADAPTIVE_QPSCALING strategies.
+
         Type: float in [0, 1].
         Default: 0.1.
         """
@@ -719,7 +740,7 @@ class AcadosOcpOptions:
     @property
     def nlp_qp_tol_min_stat(self):
         """
-        Minimum value to be set in the QP solver stationarity tolerance by `nlp_qp_tol_strategy`, used in `ADAPTIVE_QPSCALING`.
+        Minimum value to be set in the QP solver stationarity tolerance by ``nlp_qp_tol_strategy``, used in ``ADAPTIVE_QPSCALING``.
         Type: float > 0.
         Default: 1e-9.
         """
@@ -735,7 +756,7 @@ class AcadosOcpOptions:
     @property
     def nlp_qp_tol_min_eq(self):
         """
-        Minimum value to be set in the QP solver equality tolerance by `nlp_qp_tol_strategy`, used in `ADAPTIVE_QPSCALING`.
+        Minimum value to be set in the QP solver equality tolerance by ``nlp_qp_tol_strategy``, used in ``ADAPTIVE_QPSCALING``.
         Type: float > 0.
         Default: 1e-10.
         """
@@ -751,7 +772,7 @@ class AcadosOcpOptions:
     @property
     def nlp_qp_tol_min_ineq(self):
         """
-        Minimum value to be set in the QP solver inequality tolerance by `nlp_qp_tol_strategy`, used in `ADAPTIVE_QPSCALING`.
+        Minimum value to be set in the QP solver inequality tolerance by ``nlp_qp_tol_strategy``, used in ``ADAPTIVE_QPSCALING``.
         Type: float > 0.
         Default: 1e-10.
         """
@@ -767,7 +788,7 @@ class AcadosOcpOptions:
     @property
     def nlp_qp_tol_min_comp(self):
         """
-        Minimum value to be set in the QP solver complementarity tolerance by `nlp_qp_tol_strategy`, used in `ADAPTIVE_QPSCALING`.
+        Minimum value to be set in the QP solver complementarity tolerance by ``nlp_qp_tol_strategy``, used in ``ADAPTIVE_QPSCALING``.
         Type: float > 0.
         Default: 1e-11.
         """
@@ -779,19 +800,6 @@ class AcadosOcpOptions:
             self.__nlp_qp_tol_min_comp = nlp_qp_tol_min_comp
         else:
             raise ValueError('Invalid nlp_qp_tol_min_comp value. nlp_qp_tol_min_comp must be a positive float.')
-
-    @property
-    @deprecated(version="0.4.0", reason="Use globalization_fixed_step_length instead.")
-    def nlp_solver_step_length(self):
-        """
-        This option is deprecated and has new name: globalization_fixed_step_length
-        """
-        return self.__globalization_fixed_step_length
-
-    @nlp_solver_step_length.setter
-    @deprecated(version="0.4.0", reason="Use globalization_fixed_step_length instead.")
-    def nlp_solver_step_length(self, nlp_solver_step_length):
-        self.globalization_fixed_step_length = nlp_solver_step_length
 
     @property
     def nlp_solver_warm_start_first_qp(self):
@@ -922,6 +930,20 @@ class AcadosOcpOptions:
         self.__sim_method_jac_reuse = use_int_or_cast_to_1d_nparray(sim_method_jac_reuse, 'sim_method_jac_reuse')
 
     @property
+    def sim_method_exploit_singly_implicit(self):
+        """
+        Boolean determining if jacobians are reused, exploiting singly explicit structure in SDIRK methods.
+        False (no reuse); True (reuse).
+        Turning this off can be more efficient in edge cases, particularly for high stage count methods in concert with small systems.
+        Default: True
+        """
+        return self.__sim_method_exploit_singly_implicit
+
+    @sim_method_exploit_singly_implicit.setter
+    def sim_method_exploit_singly_implicit(self, sim_method_exploit_singly_implicit):
+        self.__sim_method_exploit_singly_implicit = use_int_or_cast_to_1d_nparray(sim_method_exploit_singly_implicit, 'sim_method_exploit_singly_implicit')
+
+    @property
     def qp_solver_tol_stat(self):
         """
         QP solver stationarity tolerance.
@@ -956,7 +978,7 @@ class AcadosOcpOptions:
     @property
     def qp_solver_tol_ineq(self):
         """
-        QP solver inequality.
+        QP solver inequality tolerance.
         Used if nlp_qp_tol_strategy == "FIXED_QP_TOL".
         Default: :code:`None`
         """
@@ -972,7 +994,7 @@ class AcadosOcpOptions:
     @property
     def qp_solver_tol_comp(self):
         """
-        QP solver complementarity.
+        QP solver complementarity tolerance.
         Used if nlp_qp_tol_strategy == "FIXED_QP_TOL".
         Default: :code:`None`
         """
@@ -1025,8 +1047,27 @@ class AcadosOcpOptions:
         To warm start also the first QP, set nlp_solver_warm_start_first_qp.
         Also see nlp_solver_warm_start_first_qp_from_nlp.
 
-        What warm/hot start means in detail is dependend on the QP solver being used.
-        0: no warm start; 1: warm start; 2: hot start.
+        0: no warm start; 1: warm start; 2: hot start; 3: very hot start
+
+        What warm/hot start means in detail depends on the QP solver being used.
+
+        For HPIPM:
+        - 0: primal variables set to 0, equality multipliers pi set to 0; for inequalities: t, lam set according to t0_init option.
+        - 1: primal guess is kept, equality multipliers pi set to 0; for inequalities: t, lam set according to t0_init option. NOTE: this is the same as 0, as acados resets the initial guess of primal variables to zero, as QPs have primal variables in delta space.
+        - 2: t and lam are clipped with 0.1 from below, otherwise QP initialization is exactly what is in qp_out before
+        - 3: QP initialization is exactly what is in qp_out before
+
+        For DAQP and qpOASES, as common in active-set solver literature.
+        - 0: cold
+        - 1: warm
+        - 2: hot
+
+        For Clarabel: does nothing
+
+        For OSQP:
+        - 0: cold
+        - 1: warm
+
         Default: 0
         """
         return self.__qp_solver_warm_start
@@ -1042,7 +1083,16 @@ class AcadosOcpOptions:
     def qp_solver_cond_ric_alg(self):
         """
         QP solver: Determines which algorithm is used in HPIPM condensing.
-        0: dont factorize hessian in the condensing; 1: factorize.
+        Overall Algorithm 11 in Sec. 9.1.1.4 in [Frison2015a](https://publications.syscop.de/Frison2015a.pdf) is used with        computational complexity O(N^2), O(n_x^3).
+
+        - qp_solver_cond_ric_alg=1: Plain Algorithm 11 is used which uses the sqrt of P when computing [B, A]^T * P * [B, A].
+        NOTE: this requires the Hessian blocks Q with respect to x to be strictly positive definite.
+
+        - qp_solver_cond_ric_alg=0: Corresponds to a variant of Algorithm 11 which does not compute the sqrt of P when computing [B, A]^T * P * [B, A].
+
+        NOTE: the HPIPM option cond_alg, is not interfaced in acados, yet, it is always set to 0.
+        cond_alg=1 means using Algorithm 9, Sec. 9.1.1.2 in Frison2015a, with computational complexity O(N^3), O(n_x^2)
+
         Default: 1
         """
         return self.__qp_solver_cond_ric_alg
@@ -1103,13 +1153,17 @@ class AcadosOcpOptions:
     def qp_solver_t0_init(self):
         """
         For HPIPM QP solver: Initialization scheme of lambda and t slacks within HPIPM.
-        0: initialize with sqrt(mu0)
-        1: initialize with 1.0
-        2: heuristic for primal feasibility
+        Complementarity slackness condition: lambda * t = mu0, mu0 settable via `mu0`.
+        Values:
+        - 0: initialize lambda = sqrt(mu0), t = sqrt(mu0)
+        - 1: initialize lambda = mu0, t = 1
+        - 2: heuristic for primal feasibility -> slacks init from constraint residuals (clipped with 0.1 from below), bounds and general constraints are adjusted such that soft constraints start feasible, multipliers are set as mu0/t (clipped with 0.1 from below)
 
         When using larger value for tau_min, it is beneficial to not use 2, as the initialization of (t, lambda) might be too far off from the central path and prevent convergence.
 
-        Type: int > 0
+        NOTE: Only used if qp_solver_warm_start > 1.
+
+        Type: int >= 0
         Default: 2
         """
         return self.__qp_solver_t0_init
@@ -1142,7 +1196,7 @@ class AcadosOcpOptions:
     @property
     def solution_sens_qp_t_lam_min(self):
         """
-        When computing the solution sensitivities using the function `setup_qp_matrices_and_factorize()`, this value is used to clip the values lambda and t slack values of the QP iterate before factorization.
+        When computing the solution sensitivities using the function ``setup_qp_matrices_and_factorize()``, this value is used to clip the values lambda and t slack values of the QP iterate before factorization.
 
         Default: 1e-9
         """
@@ -1192,7 +1246,7 @@ class AcadosOcpOptions:
         """
         Determines if algorithm uses Anderson accelerations.
         Only depth one is supported.
-        Anderson accelerations are performed whenever the infinity norm of the KKT residual is < `anderson_activation_threshold `.
+        Anderson accelerations are performed whenever the infinity norm of the KKT residual is < ``anderson_activation_threshold``.
         Only supported for globalization == 'FIXED_STEP'.
 
         Type: bool
@@ -1210,11 +1264,11 @@ class AcadosOcpOptions:
     def anderson_activation_threshold(self):
         """
         Only relevant if with_anderson_acceleration == True.
-        Anderson accelerations are performed whenever the infinity norm of the KKT residual is < `anderson_activation_threshold `.
+        Anderson accelerations are performed whenever the infinity norm of the KKT residual is < ``anderson_activation_threshold``.
 
-        If the KKT residual norm is larger than `anderson_activation_threshold `, no Anderson acceleration is performed.
+        If the KKT residual norm is larger than ``anderson_activation_threshold``, no Anderson acceleration is performed.
 
-        In the language of [Pollock2021, Sec. 5.1]*, this corresponds to specifying an "initial regime", consisting of iterates with KKT residual norm > `anderson_activation_threshold ` and an (pre-)asymptotic regime, where the residual norm is <= `anderson_activation_threshold`.
+        In the language of [Pollock2021, Sec. 5.1]*, this corresponds to specifying an "initial regime", consisting of iterates with KKT residual norm > ``anderson_activation_threshold`` and an (pre-)asymptotic regime, where the residual norm is <= ``anderson_activation_threshold``.
         In the initial regime, no Anderson acceleration is performed, i.e. depth $m=0$.
         In the (pre-)asymptotic regime, Anderson acceleration with depth $m=1$ is performed.
 
@@ -1347,7 +1401,7 @@ class AcadosOcpOptions:
     def log_primal_step_norm(self):
         """
         Flag indicating whether the max norm of the primal steps should be logged.
-        This is implemented only for solver types `SQP`, `SQP_WITH_FEASIBLE_QP`.
+        This is implemented only for solver types ``SQP``, ``SQP_WITH_FEASIBLE_QP``.
         Default: False
         """
         return self.__log_primal_step_norm
@@ -1362,7 +1416,7 @@ class AcadosOcpOptions:
     def log_dual_step_norm(self):
         """
         Flag indicating whether the max norm of the dual steps should be logged.
-        This is implemented only for solver types `SQP`, `SQP_WITH_FEASIBLE_QP`.
+        This is implemented only for solver types ``SQP``, ``SQP_WITH_FEASIBLE_QP``.
         Default: False
         """
         return self.__log_dual_step_norm
@@ -1394,10 +1448,10 @@ class AcadosOcpOptions:
         """
         Maximum time before solver timeout. If 0, there is no timeout.
         A timeout is triggered if the condition
-        `current_time_tot + predicted_per_iteration_time > timeout_max_time`
+        ``current_time_tot + predicted_per_iteration_time > timeout_max_time``
         is satisfied at the end of an SQP iteration.
-        The value of `predicted_per_iteration_time` is estimated using `timeout_heuristic`.
-        Currently implemented for SQP only.
+        The value of ``predicted_per_iteration_time`` is estimated using ``timeout_heuristic``.
+        Currently implemented for SQP and SQP_WITH_FEASIBLE_QP.
         Default: 0.
         """
         return self.__timeout_max_time
@@ -1410,6 +1464,7 @@ class AcadosOcpOptions:
             raise ValueError('Invalid timeout_max_time value. Expected nonnegative float.')
 
     @property
+    @deprecated(version="0.5.4", reason="Use AcadosOcp.code_gen_options.sens_forw_p instead.")
     def sens_forw_p(self):
         """Boolean determining if forward parameter sensitivities are computed in the integrator. Default: False"""
         return self.__sens_forw_p
@@ -1431,7 +1486,7 @@ class AcadosOcpOptions:
         LAST: Use the time required by the last iteration as estimate.
         AVERAGE: Use an exponential moving average of the previous per iteration times as estimate (weight is currently fixed at 0.5).
         ZERO: Use 0 as estimate.
-        Currently implemented for SQP only.
+        Currently implemented for SQP and SQP_WITH_FEASIBLE_QP.
         Default: ZERO.
         """
         return self.__timeout_heuristic
@@ -1553,19 +1608,6 @@ class AcadosOcpOptions:
         self.__globalization_alpha_min = globalization_alpha_min
 
     @property
-    @deprecated(version="0.4.0", reason="Use globalization_alpha_min instead.")
-    def alpha_min(self):
-        """
-        The option alpha_min is deprecated and has new name: globalization_alpha_min
-        """
-        return self.globalization_alpha_min
-
-    @alpha_min.setter
-    @deprecated(version="0.4.0", reason="Use globalization_alpha_min instead.")
-    def alpha_min(self, alpha_min):
-        self.globalization_alpha_min = alpha_min
-
-    @property
     def reg_epsilon(self):
         """Epsilon for regularization, used if regularize_method in ['PROJECT', 'MIRROR', 'CONVEXIFY', 'GERSHGORIN_LEVENBERG_MARQUARDT'].
 
@@ -1644,19 +1686,6 @@ class AcadosOcpOptions:
         self.__globalization_alpha_reduction = globalization_alpha_reduction
 
     @property
-    @deprecated(version="0.4.0", reason="Use globalization_alpha_reduction instead.")
-    def alpha_reduction(self):
-        """
-        The option alpha_reduction is deprecated and has new name: globalization_alpha_reduction
-        """
-        return self.globalization_alpha_reduction
-
-    @alpha_reduction.setter
-    @deprecated(version="0.4.0", reason="Use globalization_alpha_reduction instead.")
-    def alpha_reduction(self, globalization_alpha_reduction):
-        self.globalization_alpha_reduction = globalization_alpha_reduction
-
-    @property
     def globalization_line_search_use_sufficient_descent(self):
         """
         Determines if sufficient descent (Armijo) condition is used in line search.
@@ -1667,22 +1696,6 @@ class AcadosOcpOptions:
 
     @globalization_line_search_use_sufficient_descent.setter
     def globalization_line_search_use_sufficient_descent(self, globalization_line_search_use_sufficient_descent):
-        if globalization_line_search_use_sufficient_descent in [0, 1]:
-            self.__globalization_line_search_use_sufficient_descent = globalization_line_search_use_sufficient_descent
-        else:
-            raise ValueError(f'Invalid value for globalization_line_search_use_sufficient_descent. Possible values are 0, 1, got {globalization_line_search_use_sufficient_descent}')
-
-    @property
-    @deprecated(version="0.4.0", reason="Use globalization_line_search_use_sufficient_descent instead.")
-    def line_search_use_sufficient_descent(self):
-        """
-        The option line_search_use_sufficient_descent is deprecated and has new name: globalization_line_search_use_sufficient_descent
-        """
-        return self.globalization_line_search_use_sufficient_descent
-
-    @line_search_use_sufficient_descent.setter
-    @deprecated(version="0.4.0", reason="Use globalization_line_search_use_sufficient_descent instead.")
-    def line_search_use_sufficient_descent(self, globalization_line_search_use_sufficient_descent):
         if globalization_line_search_use_sufficient_descent in [0, 1]:
             self.__globalization_line_search_use_sufficient_descent = globalization_line_search_use_sufficient_descent
         else:
@@ -1708,19 +1721,6 @@ class AcadosOcpOptions:
             self.__globalization_eps_sufficient_descent = globalization_eps_sufficient_descent
         else:
             raise ValueError('Invalid globalization_eps_sufficient_descent value. globalization_eps_sufficient_descent must be a positive float.')
-
-    @property
-    @deprecated(version="0.4.0", reason="Use globalization_line_search_use_sufficient_descent instead.")
-    def eps_sufficient_descent(self):
-        """
-        The option eps_sufficient_descent is deprecated and has new name: globalization_line_search_use_sufficient_descent
-        """
-        return self.globalization_line_search_use_sufficient_descent
-
-    @eps_sufficient_descent.setter
-    @deprecated(version="0.4.0", reason="Use globalization_eps_sufficient_descent instead.")
-    def eps_sufficient_descent(self, globalization_eps_sufficient_descent):
-        self.globalization_eps_sufficient_descent = globalization_eps_sufficient_descent
 
     @property
     def globalization_use_SOC(self):
@@ -1756,20 +1756,6 @@ class AcadosOcpOptions:
             self.__globalization_full_step_dual = globalization_full_step_dual
         else:
             raise ValueError(f'Invalid value for globalization_full_step_dual. Possible values are 0, 1, got {globalization_full_step_dual}')
-
-    @property
-    @deprecated(version="0.4.0", reason="Use globalization_full_step_dual instead.")
-    def full_step_dual(self):
-        """
-        The option full_step_dual is deprecated and has new name: globalization_full_step_dual
-        """
-        return self.globalization_full_step_dual
-
-    @full_step_dual.setter
-    @deprecated(version="0.4.0", reason="Use globalization_full_step_dual instead.")
-    def full_step_dual(self, globalization_full_step_dual):
-        self.globalization_full_step_dual = globalization_full_step_dual
-
 
     @property
     def globalization_funnel_init_increase_factor(self):
@@ -1888,7 +1874,7 @@ class AcadosOcpOptions:
     def use_constraint_hessian_in_feas_qp(self):
         """
         Determines if exact/approximate Hessian of the constraints or the identity
-        matrix is used as Hessian in the feasibility QP of `SQP_WITH_FEASIBLE_QP`
+        matrix is used as Hessian in the feasibility QP of ``SQP_WITH_FEASIBLE_QP``
 
         Default: False
         """
@@ -2099,8 +2085,8 @@ class AcadosOcpOptions:
     @property
     def time_steps(self):
         """
-        Vector of length `N_horizon` containing the time steps between the shooting nodes.
-        If `None` set automatically to uniform discretization using :py:attr:`N_horizon` and :py:attr:`tf`.
+        Vector of length ``N_horizon`` containing the time steps between the shooting nodes.
+        If ``None`` set automatically to uniform discretization using :py:attr:`N_horizon` and :py:attr:`tf`.
         For nonuniform discretization: Either provide shooting_nodes or time_steps.
         Default: :code:`None`
         """
@@ -2114,8 +2100,8 @@ class AcadosOcpOptions:
     @property
     def shooting_nodes(self):
         """
-        Vector of length `N_horizon + 1` containing the shooting nodes.
-        If `None` set automatically to uniform discretization using :py:attr:`N_horizon` and :py:attr:`tf`.
+        Vector of length ``N_horizon + 1`` containing the shooting nodes.
+        If ``None`` set automatically to uniform discretization using :py:attr:`N_horizon` and :py:attr:`tf`.
         For nonuniform discretization: Either provide shooting_nodes or time_steps.
         Default: :code:`None`
         """
@@ -2129,8 +2115,8 @@ class AcadosOcpOptions:
     @property
     def cost_scaling(self):
         """
-        Vector with cost scaling factors of length `N_horizon` + 1.
-        If `None` set automatically to [`time_steps`, 1.0].
+        Vector with cost scaling factors of length ``N_horizon`` + 1.
+        If ``None`` set automatically to ``[time_steps, 1.0]``.
         Default: :code:`None`
         """
         return self.__cost_scaling
@@ -2157,6 +2143,7 @@ class AcadosOcpOptions:
     def N_horizon(self):
         """
         Number of shooting intervals.
+
         Type: int >= 0
         Default: :code:`None`
         """
@@ -2184,15 +2171,16 @@ class AcadosOcpOptions:
     @property
     def print_level(self):
         """
-        Verbosity of printing.
+        Verbosity of solver log.
 
         Type: int >= 0
         Default: 0
 
-        Level 1: print iteration log
-        Level 2: print high level debug output in funnel globalization
-        Level 3: print more detailed debug output in funnel, including objective values and infeasibilities
-        Level 4: print QP inputs and outputs. Please specify with max_iter how many QPs should be printed
+        Meaning of different print levels:
+        - Level 1: Print iteration log
+        - Level 2: Print high level debug output in funnel globalization
+        - Level 3: Print QP stats, print more detailed debug output in funnel, including objective values and infeasibilities.
+        - Level 4: Print QP inputs and outputs. Please specify with max_iter how many QPs should be printed
         """
         return self.__print_level
 
@@ -2204,6 +2192,7 @@ class AcadosOcpOptions:
             raise ValueError('Invalid print_level value. print_level takes one of the values >=0.')
 
     @property
+    @deprecated(version="0.5.4", reason="Use AcadosOcp.code_gen_options.model_external_shared_lib_dir instead.")
     def model_external_shared_lib_dir(self):
         """Path to the .so lib"""
         return self.__model_external_shared_lib_dir
@@ -2217,6 +2206,7 @@ class AcadosOcpOptions:
             + '.\n\nYou have: ' + type(model_external_shared_lib_dir) + '.\n\n')
 
     @property
+    @deprecated(version="0.5.4", reason="Use AcadosOcp.code_gen_options.model_external_shared_lib_name instead.")
     def model_external_shared_lib_name(self):
         """Name of the .so lib"""
         return self.__model_external_shared_lib_name
@@ -2243,6 +2233,7 @@ class AcadosOcpOptions:
 
     @exact_hess_constr.setter
     def exact_hess_constr(self, exact_hess_constr):
+        exact_hess_constr = int(exact_hess_constr)
         if exact_hess_constr in [0, 1]:
             self.__exact_hess_constr = exact_hess_constr
         else:
@@ -2258,6 +2249,7 @@ class AcadosOcpOptions:
 
     @exact_hess_cost.setter
     def exact_hess_cost(self, exact_hess_cost):
+        exact_hess_cost = int(exact_hess_cost)
         if exact_hess_cost in [0, 1]:
             self.__exact_hess_cost = exact_hess_cost
         else:
@@ -2273,6 +2265,7 @@ class AcadosOcpOptions:
 
     @exact_hess_dyn.setter
     def exact_hess_dyn(self, exact_hess_dyn):
+        exact_hess_dyn = int(exact_hess_dyn)
         if exact_hess_dyn in [0, 1]:
             self.__exact_hess_dyn = exact_hess_dyn
         else:
@@ -2330,6 +2323,7 @@ class AcadosOcpOptions:
                     + ',\n'.join(COST_DISCRETIZATION_TYPES) + '.\n\nYou have: ' + cost_discretization + '.')
 
     @property
+    @deprecated(version="0.5.4", reason="Use AcadosOcp.code_gen_options.with_solution_sens_wrt_params instead.")
     def with_solution_sens_wrt_params(self):
         """
         Flag indicating whether solution sensitivities wrt. parameters can be computed.
@@ -2344,6 +2338,7 @@ class AcadosOcpOptions:
             raise TypeError('Invalid with_solution_sens_wrt_params value. Expected bool.')
 
     @property
+    @deprecated(version="0.5.4", reason="Use AcadosOcp.code_gen_options.with_value_sens_wrt_params instead.")
     def with_value_sens_wrt_params(self):
         """
         Flag indicating whether value function sensitivities wrt. parameters can be computed.
@@ -2356,24 +2351,6 @@ class AcadosOcpOptions:
             self.__with_value_sens_wrt_params = with_value_sens_wrt_params
         else:
             raise TypeError('Invalid with_value_sens_wrt_params value. Expected bool.')
-
-    @property
-    @deprecated(version="0.4.0", reason="Use with_batch_functionality instead and pass the number of threads directly to the BatchSolver.")
-    def num_threads_in_batch_solve(self):
-        """
-        Integer indicating how many threads should be used within the batch solve.
-        If more than one thread should be used, the solver is compiled with openmp.
-        Default: 1.
-        """
-        return self.__num_threads_in_batch_solve
-
-    @num_threads_in_batch_solve.setter
-    @deprecated(version="0.4.0", reason="Set the flag with_batch_functionality instead and pass the number of threads directly to the BatchSolver.")
-    def num_threads_in_batch_solve(self, num_threads_in_batch_solve):
-        if isinstance(num_threads_in_batch_solve, int) and num_threads_in_batch_solve > 0:
-            self.__num_threads_in_batch_solve = num_threads_in_batch_solve
-        else:
-            raise ValueError('Invalid num_threads_in_batch_solve value. num_threads_in_batch_solve must be a positive integer.')
 
     @property
     def with_batch_functionality(self):
@@ -2395,28 +2372,6 @@ class AcadosOcpOptions:
 
     def set(self, attr, value):
         setattr(self, attr, value)
-
-    def _ensure_solution_sensitivities_available(self, parametric: bool = True, has_custom_hess: bool = False):
-        if not self.qp_solver in ['FULL_CONDENSING_HPIPM', 'PARTIAL_CONDENSING_HPIPM']:
-            raise NotImplementedError("Parametric sensitivities are only available with HPIPM as QP solver.")
-
-        if not (
-            self.hessian_approx == 'EXACT' and
-            self.regularize_method == 'NO_REGULARIZE' and
-            self.levenberg_marquardt == 0 and
-            self.exact_hess_constr == 1 and
-            self.exact_hess_cost == 1 and
-            self.exact_hess_dyn == 1 and
-            self.fixed_hess == 0 and
-            has_custom_hess is False
-        ):
-            raise ValueError("Parametric sensitivities are only correct if an exact Hessian is used!")
-
-        if parametric and not self.with_solution_sens_wrt_params:
-            raise ValueError("Parametric sensitivities are only available if with_solution_sens_wrt_params is set to True.")
-
-        if self.qpscaling_scale_constraints != "NO_CONSTRAINT_SCALING" or self.qpscaling_scale_objective != "NO_OBJECTIVE_SCALING":
-            raise ValueError("Parametric sensitivities are only available if no scaling is applied to the QP.")
 
 
     @classmethod
@@ -2444,3 +2399,805 @@ class AcadosOcpOptions:
                     ValueError("Failed to load attribute {attr} from dictionary:\n" + repr(e))
 
         return options
+
+
+class AcadosOcpQpOptions:
+    """
+    Class containing the options shared by all QP solvers of :class:`AcadosOcpQpSolver`.
+
+    QP solver-specific options are available in the subclasses, e.g. :class:`AcadosQpHpipmOptions`.
+    """
+
+    _qp_solvers = ('PARTIAL_CONDENSING_HPIPM',
+                   'FULL_CONDENSING_QPOASES', 'FULL_CONDENSING_HPIPM',
+                   'PARTIAL_CONDENSING_QPDUNES', 'PARTIAL_CONDENSING_OSQP', 'PARTIAL_CONDENSING_CLARABEL',
+                   'FULL_CONDENSING_DAQP', 'PARTIAL_CONDENSING_DAQP')
+    _fields = ['tol_stat', 'tol_eq', 'tol_ineq', 'tol_comp', 'iter_max', 
+               'warm_start', 'print_level', 'cond_ric_alg']
+    _pcond_fields = ['cond_N', 'cond_block_size']
+    _double_fields = ['tol_stat', 'tol_eq', 'tol_ineq', 'tol_comp']
+
+    def __init__(self):
+        self.__qp_solver = 'PARTIAL_CONDENSING_HPIPM'
+        self.__tol_stat = 1e-6
+        self.__tol_eq = 1e-6
+        self.__tol_ineq = 1e-6
+        self.__tol_comp = 1e-6
+        self.__iter_max = None
+        self.__warm_start = None
+        self.__print_level = None
+        self.__cond_N = None
+        self.__cond_block_size = None
+        self.__cond_ric_alg = None
+        self.__with_sparsity = False
+
+    @classmethod
+    def _supported_fields(cls, qp_solver: str) -> list:
+        """
+        Fields of this class that are passed to the C solver for the given qp_solver.
+        """
+        fields = list(cls._fields)
+        if 'PARTIAL_CONDENSING' in qp_solver:
+            fields += cls._pcond_fields
+        return fields
+
+    @property
+    def qp_solver(self):
+        """
+        QP solver to be used.
+
+        Available solvers:
+            ('PARTIAL_CONDENSING_HPIPM',
+            'FULL_CONDENSING_QPOASES',
+            'FULL_CONDENSING_HPIPM',
+            'PARTIAL_CONDENSING_QPDUNES',
+            'PARTIAL_CONDENSING_OSQP',
+            'PARTIAL_CONDENSING_CLARABEL',
+            'FULL_CONDENSING_DAQP',
+            'PARTIAL_CONDENSING_DAQP')
+
+        Subclasses for specific QP solvers, e.g. :class:`AcadosQpHpipmOptions`, only allow the corresponding solvers.
+
+        Default: 'PARTIAL_CONDENSING_HPIPM'.
+
+        QP solver statuses are mapped to the acados status definitions.
+        Condensing is implemented in HPIPM, which algorithm is used depends on `cond_ric_alg`
+
+        HPIPM status mapping:
+        ::
+
+            HPIPM status   | acados status
+            -----------------------------------------
+            SUCCESS        | ACADOS_SUCCESS       0
+            MAXIT          | ACADOS_MAXITER       2
+            MINSTEP        | ACADOS_MINSTEP       3
+            NAN            | ACADOS_NAN           1
+            INCONS_EQ      | ACADOS_INFEASIBLE    9
+            ELSE           | ACADOS_UNKNOWN      -1
+
+
+        qpOASES status mapping:
+        ::
+
+            qpOASES status                 | acados status
+            -------------------------------------------------------------
+            SUCCESSFUL_RETURN              | ACADOS_SUCCESS       0
+            RET_MAX_NWSR_REACHED           | ACADOS_MAXITER       2
+            RET_INIT_FAILED_UNBOUNDEDNESS  | ACADOS_UNBOUNDED     6
+            RET_INIT_FAILED_INFEASIBILITY  | ACADOS_INFEASIBLE    9
+            ELSE                           | ACADOS_UNKNOWN      -1
+
+
+        DAQP status mapping:
+        ::
+
+            DAQP status        | acados status
+            ----------------------------------------------
+            EXIT_OPTIMAL       | ACADOS_SUCCESS       0
+            EXIT_SOFT_OPTIMAL  | ACADOS_MAXITER       0
+            EXIT_ITERLIMIT     | ACADOS_MAXITER       2
+            EXIT_UNBOUNDED     | ACADOS_UNBOUNDED     6
+            EXIT_INFEASIBLE    | ACADOS_INFEASIBLE    9
+            ELSE               | ACADOS_UNKNOWN      -1
+
+
+        QPDUNES status mapping:
+        ::
+
+            QPDUNES status                          | acados status
+            ---------------------------------------------------------------------
+            QPDUNES_OK                              | ACADOS_SUCCESS       0
+            QPDUNES_SUCC_OPTIMAL_SOLUTION_FOUND     | ACADOS_MAXITER       0
+            QPDUNES_ERR_ITERATION_LIMIT_REACHED     | ACADOS_MAXITER       2
+            QPDUNES_ERR_DIVISION_BY_ZERO            | ACADOS_QP_FAILURE    4
+            QPDUNES_ERR_STAGE_QP_INFEASIBLE         | ACADOS_INFEASIBLE    9
+            ELSE                                    | ACADOS_UNKNOWN      -1
+        """
+        return self.__qp_solver
+
+    @qp_solver.setter
+    def qp_solver(self, qp_solver):
+        if qp_solver in self._qp_solvers:
+            self.__qp_solver = qp_solver
+        else:
+            raise ValueError('Invalid qp_solver value. Possible values are:\n\n' \
+                    + ',\n'.join(self._qp_solvers) + '.\n\nYou have: ' + qp_solver + '.\n\n')
+
+    @property
+    def tol_stat(self):
+        """
+        QP solver stationarity tolerance.
+        Default: :code:`None`
+        """
+        return self.__tol_stat
+
+    @tol_stat.setter
+    def tol_stat(self, tol_stat):
+        if isinstance(tol_stat, float) and tol_stat > 0:
+            self.__tol_stat = tol_stat
+        else:
+            raise ValueError('Invalid tol_stat value. tol_stat must be a positive float.')
+
+    @property
+    def tol_eq(self):
+        """
+        QP solver equality tolerance.
+        Default: :code:`None`
+        """
+        return self.__tol_eq
+
+    @tol_eq.setter
+    def tol_eq(self, tol_eq):
+        if isinstance(tol_eq, float) and tol_eq > 0:
+            self.__tol_eq = tol_eq
+        else:
+            raise ValueError('Invalid tol_eq value. tol_eq must be a positive float.')
+
+    @property
+    def tol_ineq(self):
+        """
+        QP solver inequality tolerance.
+        Default: :code:`None`
+        """
+        return self.__tol_ineq
+
+    @tol_ineq.setter
+    def tol_ineq(self, tol_ineq):
+        if isinstance(tol_ineq, float) and tol_ineq > 0:
+            self.__tol_ineq = tol_ineq
+        else:
+            raise ValueError('Invalid tol_ineq value. tol_ineq must be a positive float.')
+
+    @property
+    def tol_comp(self):
+        """
+        QP solver complementarity tolerance.
+        Default: :code:`None`
+        """
+        return self.__tol_comp
+
+    @tol_comp.setter
+    def tol_comp(self, tol_comp):
+        if isinstance(tol_comp, float) and tol_comp > 0:
+            self.__tol_comp = tol_comp
+        else:
+            raise ValueError('Invalid tol_comp value. tol_comp must be a positive float.')
+
+    @property
+    def iter_max(self):
+        """
+        QP solver: maximum number of iterations.
+        Type: int > 0
+        Default: None
+        """
+        return self.__iter_max
+
+    @iter_max.setter
+    def iter_max(self, iter_max):
+        if isinstance(iter_max, int) and iter_max >= 0:
+            self.__iter_max = iter_max
+        else:
+            raise ValueError('Invalid iter_max value. iter_max must be a positive int.')
+
+    @property
+    def warm_start(self):
+        """
+        Controls the QP solver warm start level.
+
+        What warm/hot start means in detail depends on the QP solver being used.
+        0: no warm start; 1: warm start; 2: hot start; 3: very hot start
+
+        For HPIPM:
+        - 0: primal variables set to 0, equality multipliers pi set to 0; for inequalities: t, lam set according to t0_init option.
+        - 1: primal guess is kept, equality multipliers pi set to 0; for inequalities: t, lam set according to t0_init option. NOTE: this is the same as 0, as acados resets the initial guess of primal variables to zero, as QPs have primal variables in delta space.
+        - 2: t and lam are clipped with 0.1 from below, otherwise QP initialization is exactly what is in qp_out before
+        - 3: QP initialization is exactly what is in qp_out before
+
+        For DAQP and qpOASES, as common in active-set solver literature.
+        - 0: cold
+        - 1: warm
+        - 2: hot
+
+        For Clarabel: does nothing
+
+        For OSQP:
+        - 0: cold
+        - 1: warm
+
+        Default: :code:`None`
+        """
+        return self.__warm_start
+
+    @warm_start.setter
+    def warm_start(self, warm_start):
+        if warm_start in [0, 1, 2, 3]:
+            self.__warm_start = warm_start
+        else:
+            raise ValueError('Invalid warm_start value. warm_start must be 0 or 1 or 2 or 3.')
+
+    @property
+    def print_level(self):
+        """
+        Print level of the QP solver.
+        Default: :code:`None`
+        """
+        return self.__print_level
+
+    @print_level.setter
+    def print_level(self, print_level):
+        if not isinstance(print_level, int):
+            raise ValueError(f'Invalid print_level value. print_level must be an integer, got {type(print_level)}.')
+        self.__print_level = print_level
+
+    @property
+    def cond_N(self):
+        """QP solver: New horizon after partial condensing.
+        Set to N by default -> no condensing.
+        (PARTIAL_CONDENSING_* only)"""
+        return self.__cond_N
+
+    @cond_N.setter
+    def cond_N(self, cond_N):
+        if isinstance(cond_N, int) and cond_N >= 0:
+            self.__cond_N = cond_N
+        else:
+            raise ValueError('Invalid cond_N value. cond_N must be a positive int.')
+
+    @property
+    def cond_block_size(self):
+        """list of integers of length cond_N + 1
+        Denotes how many blocks of the original OCP are lumped together into one in partial condensing.
+        Note that the last entry is the number of blocks that are condensed into the terminal cost of the partially condensed QP.
+        (PARTIAL_CONDENSING_* only)
+        Default: None -> compute even block size distribution based on cond_N
+        """
+        return self.__cond_block_size
+
+    @cond_block_size.setter
+    def cond_block_size(self, cond_block_size):
+        if not isinstance(cond_block_size, list):
+            raise ValueError('Invalid cond_block_size value. cond_block_size must be a list of nonnegative integers.')
+        for i in cond_block_size:
+            if not isinstance(i, int) or not i >= 0:
+                raise ValueError('Invalid cond_block_size value. cond_block_size must be a list of nonnegative integers.')
+        self.__cond_block_size = cond_block_size
+
+    @property
+    def cond_ric_alg(self):
+        """
+        Determines which algorithm is used in HPIPM condensing.
+        0: dont factorize hessian in the condensing; 1: factorize.
+        Default: :code:`None`
+        """
+        return self.__cond_ric_alg
+
+    @cond_ric_alg.setter
+    def cond_ric_alg(self, cond_ric_alg):
+        if cond_ric_alg in [0, 1]:
+            self.__cond_ric_alg = cond_ric_alg
+        else:
+            raise ValueError(f'Invalid cond_ric_alg value. cond_ric_alg must be in [0, 1], got {cond_ric_alg}.')
+
+    @property
+    def with_sparsity(self):
+        """
+        If True, the QP is created with sparsity patterns for the matrices A, B, Q, S, R, C, D.
+        The patterns are all ones by default, i.e. dense.
+        Entries that are zero in a pattern are treated as zero by the QP solver.
+        Currently only supported for PARTIAL_CONDENSING_OSQP.
+        Default: :code:`False`
+        """
+        return self.__with_sparsity
+
+    @with_sparsity.setter
+    def with_sparsity(self, with_sparsity):
+        if isinstance(with_sparsity, bool):
+            self.__with_sparsity = with_sparsity
+        else:
+            raise ValueError(f'Invalid with_sparsity value. with_sparsity must be a bool, got {with_sparsity}.')
+
+    def make_consistent(self, N_horizon: int):
+        """
+        Make options consistent with given N_horizon.
+        """
+
+        # condensing options
+        if self.cond_N is None:
+            self.cond_N = N_horizon
+        if self.cond_N > N_horizon:
+            raise ValueError("cond_N > N_horizon is not supported.")
+
+        if self.cond_block_size is not None:
+            if sum(self.cond_block_size) != N_horizon:
+                raise ValueError(f'sum(cond_block_size) = {sum(self.cond_block_size)} != N = {N_horizon}.')
+            if len(self.cond_block_size) != self.cond_N+1:
+                raise ValueError(f'cond_block_size = {self.cond_block_size} should have length cond_N+1 = {self.cond_N+1}.')
+            
+        # sparsity options
+        if self.with_sparsity and self.qp_solver not in ['PARTIAL_CONDENSING_OSQP']:
+            raise ValueError(f'with_sparsity is only supported for PARTIAL_CONDENSING_OSQP, but qp_solver = {self.qp_solver}.')
+
+    def get(self, key, default=None):
+        """
+        Get the value of a property by key, with an optional default value if the key is not found.
+        Mimic the dictionary get method for properties.
+        """
+        if hasattr(self.__class__, key) and isinstance(getattr(self.__class__, key), property):
+            return getattr(self, key)
+        return default
+
+
+class AcadosOcpQpHpipmOptions(AcadosOcpQpOptions):
+    """
+    Class containing the options of the QP solver HPIPM, i.e. for qp_solver
+    'PARTIAL_CONDENSING_HPIPM' or 'FULL_CONDENSING_HPIPM'.
+
+    Contains all options of :class:`AcadosQpOptions` and additionally the HPIPM-specific options.
+    """
+
+    _qp_solvers = ('PARTIAL_CONDENSING_HPIPM', 'FULL_CONDENSING_HPIPM')
+    _fields = ['hpipm_mode'] + AcadosOcpQpOptions._fields + [
+               'mu0', 't0_init', 'alpha_min', 'tol_dual_gap', 'reg_prim', 
+               'lam_min', 't_min', 'lam0_min', 't0_min', 'tau_min',
+               'm_safe', 'pred_corr', 'comp_res_exit', 'comp_res_pred', 'split_step',
+               't_lam_min', 'update_fact_exit']
+    _ocp_fields = ['ric_alg', 'comp_dual_sol_eq', 'var_init_scheme']
+    _double_fields = AcadosOcpQpOptions._double_fields + [
+                     'mu0', 'alpha_min', 'tol_dual_gap', 'reg_prim', 
+                     'lam_min', 't_min', 'lam0_min', 't0_min', 'tau_min',
+                     'm_safe']
+
+    def __init__(self):
+        super().__init__()
+        self.__hpipm_mode = "BALANCE"
+        self.__ric_alg = None
+        self.__mu0 = None
+        self.__t0_init = None
+        self.__alpha_min = None
+        self.__tol_dual_gap = None
+        self.__reg_prim = None
+        self.__lam_min = None
+        self.__t_min = None
+        self.__lam0_min = None
+        self.__t0_min = None
+        self.__tau_min = None
+        self.__m_safe = None
+        self.__pred_corr = None
+        self.__comp_dual_sol_eq = None
+        self.__comp_res_exit = None
+        self.__comp_res_pred = None
+        self.__split_step = None
+        self.__var_init_scheme = None
+        self.__t_lam_min = None
+        self.__update_fact_exit = None
+
+    @classmethod
+    def _supported_fields(cls, qp_solver: str) -> list:
+        fields = super()._supported_fields(qp_solver)
+        if qp_solver == 'PARTIAL_CONDENSING_HPIPM':
+            fields += cls._ocp_fields
+        return fields
+
+    @property
+    def hpipm_mode(self):
+        """
+        Mode of HPIPM to be used,
+
+        String in ('BALANCE', 'SPEED_ABS', 'SPEED', 'ROBUST').
+
+        NOTE: this is set before all other options, which may overwrite parts of the mode presetting.
+        Additionally, *opts_overwrite_mode_opts is called, which also overwrites some options, see https://github.com/acados/acados/issues/1981
+
+
+        Default: 'BALANCE'.
+
+        see https://cdn.syscop.de/publications/Frison2020a.pdf
+        and the HPIPM code:
+        https://github.com/giaf/hpipm/blob/master/ocp_qp/x_ocp_qp_ipm.c#L69
+        """
+        return self.__hpipm_mode
+
+    @hpipm_mode.setter
+    def hpipm_mode(self, hpipm_mode):
+        hpipm_modes = ('BALANCE', 'SPEED_ABS', 'SPEED', 'ROBUST')
+        if hpipm_mode not in hpipm_modes:
+            raise ValueError('Invalid hpipm_mode value. Possible values are:\n\n' \
+                    + ',\n'.join(hpipm_modes) + '.\n\nYou have: ' + hpipm_mode + '.\n\n')
+        self.__hpipm_mode = hpipm_mode
+
+    @property
+    def ric_alg(self):
+        """
+        Determines which algorithm is used in HPIPM OCP QP solver.
+        0 classical Riccati, 1 square-root Riccati.
+        (PARTIAL_CONDENSING_HPIPM only)
+
+        Note: taken from [HPIPM paper]:
+
+        (a) the classical implementation requires the reduced  (projected) Hessian with respect to the dynamics
+            equality constraints to be positive definite, but allows the full-space Hessian to be indefinite)
+        (b) the square-root implementation, which in order to reduce the flop count employs the Cholesky
+            factorization of the Riccati recursion matrix (P), and therefore requires the full-space Hessian to be positive definite
+
+        [HPIPM paper]: HPIPM: a high-performance quadratic programming framework for model predictive control, Frison and Diehl, 2020
+        https://cdn.syscop.de/publications/Frison2020a.pdf
+
+        Default: :code:`None`
+        """
+        return self.__ric_alg
+
+    @ric_alg.setter
+    def ric_alg(self, ric_alg):
+        if ric_alg in [0, 1]:
+            self.__ric_alg = ric_alg
+        else:
+            raise ValueError(f'Invalid ric_alg value. ric_alg must be in [0, 1], got {ric_alg}.')
+
+    @property
+    def mu0(self):
+        """
+        Initial value for the barrier parameter.
+        If None, the default value according to hpipm_mode is used.
+
+        Default: :code:`None`
+        """
+        return self.__mu0
+
+    @mu0.setter
+    def mu0(self, mu0):
+        if isinstance(mu0, float) and mu0 >= 0:
+            self.__mu0 = mu0
+        else:
+            raise ValueError('Invalid mu0 value. mu0 must be a positive float.')
+
+    @property
+    def t0_init(self):
+        """
+        For HPIPM QP solver: Initialization scheme of lambda and t slacks within HPIPM.
+        Complementarity slackness condition: lambda * t = mu0, mu0 settable via `mu0`.
+        Values:
+        - 0: initialize lambda = sqrt(mu0), t = sqrt(mu0)
+        - 1: initialize lambda = mu0, t = 1
+        - 2: heuristic for primal feasibility -> slacks init from constraint residuals (clipped with 0.1 from below), bounds and general constraints are adjusted such that soft constraints start feasible, multipliers are set as mu0/t (clipped with 0.1 from below)
+
+        When using larger value for tau_min, it is beneficial to not use 2, as the initialization of (t, lambda) might be too far off from the central path and prevent convergence.
+
+        NOTE: Only used if qp_solver_warm_start > 1.
+
+        Type: int >= 0
+        Default: :code:`None`
+        """
+        return self.__t0_init
+
+    @t0_init.setter
+    def t0_init(self, t0_init):
+        if t0_init in [0, 1, 2]:
+            self.__t0_init = t0_init
+        else:
+            raise ValueError('Invalid t0_init value. Must be in [0, 1, 2].')
+
+    @property
+    def alpha_min(self):
+        """
+        HPIPM: exit condition on minimum step length.
+
+        Type: float >= 0
+        Default: None
+        """
+        return self.__alpha_min
+
+    @alpha_min.setter
+    def alpha_min(self, alpha_min):
+        if isinstance(alpha_min, float) and alpha_min >= 0:
+            self.__alpha_min = alpha_min
+        else:
+            raise ValueError('Invalid alpha_min value. alpha_min must be a nonnegative float.')
+
+    @property
+    def tol_dual_gap(self):
+        """
+        HPIPM: exit condition on duality gap (`dual_gap_max` in HPIPM).
+
+        Type: float >= 0
+        Default: None
+        """
+        return self.__tol_dual_gap
+
+    @tol_dual_gap.setter
+    def tol_dual_gap(self, tol_dual_gap):
+        if isinstance(tol_dual_gap, float) and tol_dual_gap >= 0:
+            self.__tol_dual_gap = tol_dual_gap
+        else:
+            raise ValueError('Invalid tol_dual_gap value. tol_dual_gap must be a nonnegative float.')
+
+    @property
+    def reg_prim(self):
+        """
+        HPIPM: regularization of the primal Hessian.
+
+        Type: float >= 0
+        Default: None
+        """
+        return self.__reg_prim
+
+    @reg_prim.setter
+    def reg_prim(self, reg_prim):
+        if isinstance(reg_prim, float) and reg_prim >= 0:
+            self.__reg_prim = reg_prim
+        else:
+            raise ValueError('Invalid reg_prim value. reg_prim must be a nonnegative float.')
+
+    @property
+    def lam_min(self):
+        """
+        HPIPM: minimum value in lam vector.
+
+        Type: float >= 0
+        Default: None
+        """
+        return self.__lam_min
+
+    @lam_min.setter
+    def lam_min(self, lam_min):
+        if isinstance(lam_min, float) and lam_min >= 0:
+            self.__lam_min = lam_min
+        else:
+            raise ValueError('Invalid lam_min value. lam_min must be a nonnegative float.')
+
+    @property
+    def t_min(self):
+        """
+        HPIPM: minimum value in t vector.
+
+        Type: float >= 0
+        Default: None
+        """
+        return self.__t_min
+
+    @t_min.setter
+    def t_min(self, t_min):
+        if isinstance(t_min, float) and t_min >= 0:
+            self.__t_min = t_min
+        else:
+            raise ValueError('Invalid t_min value. t_min must be a nonnegative float.')
+
+    @property
+    def lam0_min(self):
+        """
+        HPIPM: minimum value in lam vector at hot start initialization.
+
+        Type: float >= 0
+        Default: None
+        """
+        return self.__lam0_min
+
+    @lam0_min.setter
+    def lam0_min(self, lam0_min):
+        if isinstance(lam0_min, float) and lam0_min >= 0:
+            self.__lam0_min = lam0_min
+        else:
+            raise ValueError('Invalid lam0_min value. lam0_min must be a nonnegative float.')
+
+    @property
+    def t0_min(self):
+        """
+        HPIPM: minimum value in t vector at hot start initialization.
+
+        Type: float >= 0
+        Default: None
+        """
+        return self.__t0_min
+
+    @t0_min.setter
+    def t0_min(self, t0_min):
+        if isinstance(t0_min, float) and t0_min >= 0:
+            self.__t0_min = t0_min
+        else:
+            raise ValueError('Invalid t0_min value. t0_min must be a nonnegative float.')
+
+    @property
+    def tau_min(self):
+        """
+        HPIPM: minimum value of the barrier parameter tau.
+        In acados this relaxes the complementarity conditions to lam * t = tau_min,
+        i.e. the QP solution is the one of the corresponding barrier problem.
+
+        Type: float >= 0
+        Default: None
+        """
+        return self.__tau_min
+
+    @tau_min.setter
+    def tau_min(self, tau_min):
+        if isinstance(tau_min, float) and tau_min >= 0:
+            self.__tau_min = tau_min
+        else:
+            raise ValueError('Invalid tau_min value. tau_min must be a nonnegative float.')
+
+    @property
+    def m_safe(self):
+        """
+        HPIPM: for m > 0, trades off aggressive step sizes with robustness for any starting point.
+
+        Type: float in [0, 1]
+        Default: None
+        """
+        return self.__m_safe
+
+    @m_safe.setter
+    def m_safe(self, m_safe):
+        if isinstance(m_safe, float) and 0 <= m_safe <= 1:
+            self.__m_safe = m_safe
+        else:
+            raise ValueError('Invalid m_safe value. m_safe must be a float in [0, 1].')
+
+    @property
+    def pred_corr(self):
+        """
+        HPIPM: use Mehrotra's predictor-corrector IPM algorithm.
+
+        Type: int in [0, 1]
+        Default: None
+        """
+        return self.__pred_corr
+
+    @pred_corr.setter
+    def pred_corr(self, pred_corr):
+        if pred_corr in [0, 1]:
+            self.__pred_corr = pred_corr
+        else:
+            raise ValueError(f'Invalid pred_corr value. pred_corr must be in [0, 1], got {pred_corr}.')
+
+    @property
+    def comp_dual_sol_eq(self):
+        """
+        HPIPM: compute the dual solution of the equality constraints (only for abs_form = 1).
+        (PARTIAL_CONDENSING_HPIPM only)
+
+        Type: int in [0, 1]
+        Default: None
+        """
+        return self.__comp_dual_sol_eq
+
+    @comp_dual_sol_eq.setter
+    def comp_dual_sol_eq(self, comp_dual_sol_eq):
+        if comp_dual_sol_eq in [0, 1]:
+            self.__comp_dual_sol_eq = comp_dual_sol_eq
+        else:
+            raise ValueError(f'Invalid comp_dual_sol_eq value. comp_dual_sol_eq must be in [0, 1], got {comp_dual_sol_eq}.')
+
+    @property
+    def comp_res_exit(self):
+        """
+        HPIPM: compute residuals on exit (only for abs_form = 1 and comp_dual_sol_eq = 1).
+
+        Type: int in [0, 1]
+        Default: None
+        """
+        return self.__comp_res_exit
+
+    @comp_res_exit.setter
+    def comp_res_exit(self, comp_res_exit):
+        if comp_res_exit in [0, 1]:
+            self.__comp_res_exit = comp_res_exit
+        else:
+            raise ValueError(f'Invalid comp_res_exit value. comp_res_exit must be in [0, 1], got {comp_res_exit}.')
+
+    @property
+    def comp_res_pred(self):
+        """
+        HPIPM: compute residuals of the prediction.
+
+        Type: int in [0, 1]
+        Default: None
+        """
+        return self.__comp_res_pred
+
+    @comp_res_pred.setter
+    def comp_res_pred(self, comp_res_pred):
+        if comp_res_pred in [0, 1]:
+            self.__comp_res_pred = comp_res_pred
+        else:
+            raise ValueError(f'Invalid comp_res_pred value. comp_res_pred must be in [0, 1], got {comp_res_pred}.')
+
+    @property
+    def split_step(self):
+        """
+        HPIPM: use different step sizes for primal and dual variables.
+
+        Type: int in [0, 1]
+        Default: None
+        """
+        return self.__split_step
+
+    @split_step.setter
+    def split_step(self, split_step):
+        if split_step in [0, 1]:
+            self.__split_step = split_step
+        else:
+            raise ValueError(f'Invalid split_step value. split_step must be in [0, 1], got {split_step}.')
+
+    @property
+    def var_init_scheme(self):
+        """
+        HPIPM: variables initialization scheme.
+        0: safest scheme, no tailored initialization for soft constraints; 1: tailored initialization for soft constraints.
+        (PARTIAL_CONDENSING_HPIPM only)
+
+        Type: int in [0, 1]
+        Default: None
+        """
+        return self.__var_init_scheme
+
+    @var_init_scheme.setter
+    def var_init_scheme(self, var_init_scheme):
+        if var_init_scheme in [0, 1]:
+            self.__var_init_scheme = var_init_scheme
+        else:
+            raise ValueError(f'Invalid var_init_scheme value. var_init_scheme must be in [0, 1], got {var_init_scheme}.')
+
+    @property
+    def t_lam_min(self):
+        """
+        HPIPM: clipping of t and lam.
+        0: no, 1: in Gamma computation, 2: in solution.
+
+        Type: int in [0, 1, 2]
+        Default: None
+        """
+        return self.__t_lam_min
+
+    @t_lam_min.setter
+    def t_lam_min(self, t_lam_min):
+        if t_lam_min in [0, 1, 2]:
+            self.__t_lam_min = t_lam_min
+        else:
+            raise ValueError(f'Invalid t_lam_min value. t_lam_min must be in [0, 1, 2], got {t_lam_min}.')
+
+    @property
+    def update_fact_exit(self):
+        """
+        HPIPM: provide an updated factorization on exit (e.g. for use in sensitivity and feedback computation).
+
+        Type: int in [0, 1]
+        Default: None
+        """
+        return self.__update_fact_exit
+
+    @update_fact_exit.setter
+    def update_fact_exit(self, update_fact_exit):
+        if update_fact_exit in [0, 1]:
+            self.__update_fact_exit = update_fact_exit
+        else:
+            raise ValueError(f'Invalid update_fact_exit value. update_fact_exit must be in [0, 1], got {update_fact_exit}.')
+
+    def make_consistent(self, N_horizon: int):
+        """
+        Make options consistent with given N_horizon.
+        """
+        super().make_consistent(N_horizon)
+
+        if self.qp_solver != 'PARTIAL_CONDENSING_HPIPM':
+            set_ocp_fields = [field for field in self._ocp_fields if getattr(self, field) is not None]
+            if set_ocp_fields:
+                raise ValueError(f'Options {set_ocp_fields} are only supported by PARTIAL_CONDENSING_HPIPM, got qp_solver {self.qp_solver}.')

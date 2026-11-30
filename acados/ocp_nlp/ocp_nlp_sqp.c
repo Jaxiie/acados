@@ -3,29 +3,7 @@
  *
  * This file is part of acados.
  *
- * The 2-Clause BSD License
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions are met:
- *
- * 1. Redistributions of source code must retain the above copyright notice,
- * this list of conditions and the following disclaimer.
- *
- * 2. Redistributions in binary form must reproduce the above copyright notice,
- * this list of conditions and the following disclaimer in the documentation
- * and/or other materials provided with the distribution.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
- * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
- * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
- * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
- * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
- * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
- * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
- * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
- * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
- * POSSIBILITY OF SUCH DAMAGE.;
+ * Licensed under the 2-Clause BSD License.
  */
 
 
@@ -221,7 +199,8 @@ acados_size_t ocp_nlp_sqp_memory_calculate_size(void *config_, void *dims_, void
 
     // stat
     int stat_m = opts->nlp_opts->max_iter+1;
-    int stat_n = 7;
+    int stat_n = 7 + ocp_qp_xcond_solver_get_nlp_stat_n(config->qp_solver, dims->qp_solver,
+                                                        nlp_opts->qp_solver_opts);
     if (nlp_opts->ext_qp_res)
         stat_n += 4;
     size += stat_n*stat_m*sizeof(double);
@@ -265,7 +244,8 @@ void *ocp_nlp_sqp_memory_assign(void *config_, void *dims_, void *opts_, void *i
     // stat
     mem->stat = (double *) c_ptr;
     mem->stat_m = opts->nlp_opts->max_iter+1;
-    mem->stat_n = 7;
+    mem->stat_n = 7 + ocp_qp_xcond_solver_get_nlp_stat_n(config->qp_solver, dims->qp_solver,
+                                                          nlp_opts->qp_solver_opts);
     if (nlp_opts->ext_qp_res)
         mem->stat_n += 4;
     c_ptr += mem->stat_m*mem->stat_n*sizeof(double);
@@ -496,10 +476,18 @@ int ocp_nlp_sqp(void *config_, void *dims_, void *nlp_in_, void *nlp_out_,
     ocp_qp_out *qp_out = nlp_mem->qp_out;
 
     qp_info *qp_info_;
-    ocp_qp_out_get(qp_out, "qp_info", &qp_info_);
+    ocp_qp_out_get(qp_out, 0, "qp_info", &qp_info_);
 
     // zero timers
     ocp_nlp_timings_reset(nlp_timings);
+
+    // if print level > 2 set print level in the qp solver to 1
+    int tmp_int;
+    if (nlp_opts->print_level > 2)
+        tmp_int = 1;
+    else
+        tmp_int = 0;
+    qp_solver->opts_set(qp_solver, nlp_opts->qp_solver_opts, "print_level", &tmp_int);
 
     int qp_status = 0;
     int qp_iter = 0;
@@ -654,7 +642,7 @@ int ocp_nlp_sqp(void *config_, void *dims_, void *nlp_in_, void *nlp_out_,
             if (!nlp_opts->warm_start_first_qp)
             {
                 // (typically) no warm start at first iteration
-                int tmp_int = 0;
+                tmp_int = 0;
                 qp_solver->opts_set(qp_solver, nlp_opts->qp_solver_opts, "warm_start", &tmp_int);
             }
             else if (nlp_opts->warm_start_first_qp_from_nlp)
@@ -665,7 +653,7 @@ int ocp_nlp_sqp(void *config_, void *dims_, void *nlp_in_, void *nlp_out_,
             }
         }
         // Show input to QP
-        if (nlp_opts->print_level > 3)
+        if (nlp_opts->print_level > 3+nlp_mem->iter)
         {
             printf("\n\nSQP: ocp_qp_in at iteration %d\n", nlp_mem->iter);
             print_ocp_qp_in(qp_in);
@@ -682,7 +670,7 @@ int ocp_nlp_sqp(void *config_, void *dims_, void *nlp_in_, void *nlp_out_,
             qp_solver->opts_set(qp_solver, nlp_opts->qp_solver_opts, "warm_start", &nlp_opts->qp_warm_start);
         }
 
-        if (nlp_opts->print_level > 3)
+        if (nlp_opts->print_level > 3+nlp_mem->iter)
         {
             printf("\n\nSQP: ocp_qp_out at iteration %d\n", nlp_mem->iter);
             print_ocp_qp_out(qp_out);
@@ -708,6 +696,14 @@ int ocp_nlp_sqp(void *config_, void *dims_, void *nlp_in_, void *nlp_out_,
                 ocp_qp_res_compute_nrm_inf(nlp_work->qp_res, mem->stat+(mem->stat_n*(nlp_mem->iter+1)+7));
         }
 
+        if (nlp_mem->iter+1 < mem->stat_m)
+        {
+            int stat_qp_start = 7 + (nlp_opts->ext_qp_res ? 4 : 0);
+            ocp_qp_xcond_solver_get_nlp_stats(config->qp_solver, dims->qp_solver,
+                                              nlp_opts->qp_solver_opts, nlp_mem->qp_solver_mem,
+                                              mem->stat + mem->stat_n*(nlp_mem->iter+1) + stat_qp_start);
+        }
+
         // exit conditions on QP status
         if ((qp_status!=ACADOS_SUCCESS) & (qp_status!=ACADOS_MAXITER))
         {
@@ -729,7 +725,7 @@ int ocp_nlp_sqp(void *config_, void *dims_, void *nlp_in_, void *nlp_out_,
             // restore number of threads
             omp_set_num_threads(num_threads_bkp);
 #endif
-            if (nlp_opts->print_level > 1)
+            if (nlp_opts->print_level > 3)
             {
                 printf("\n Failed to solve the following QP:\n");
                 if (nlp_opts->print_level)
@@ -919,18 +915,19 @@ void ocp_nlp_sqp_eval_lagr_grad_p(void *config_, void *dims_, void *nlp_in_, voi
 }
 
 
-void ocp_nlp_sqp_eval_solution_sens_adj_p(void *config_, void *dims_,
+void ocp_nlp_sqp_eval_solution_sens_adj_p(void *config_, void *dims_, void *in_,
                         void *opts_, void *mem_, void *work_, void *sens_nlp_out,
                         const char *field, int stage, void *grad_p)
 {
     ocp_nlp_dims *dims = dims_;
+    ocp_nlp_in *in = in_;
     ocp_nlp_config *config = config_;
     ocp_nlp_sqp_opts *opts = opts_;
     ocp_nlp_sqp_memory *mem = mem_;
     ocp_nlp_memory *nlp_mem = mem->nlp_mem;
     ocp_nlp_sqp_workspace *work = work_;
     ocp_nlp_workspace *nlp_work = work->nlp_work;
-    ocp_nlp_common_eval_solution_sens_adj_p(config, dims,
+    ocp_nlp_common_eval_solution_sens_adj_p(config, dims, in,
                         opts->nlp_opts, nlp_mem, nlp_work,
                         sens_nlp_out, field, stage, grad_p);
 }
@@ -978,6 +975,32 @@ void ocp_nlp_sqp_get(void *config_, void *dims_, void *mem_, const char *field, 
     {
         int *value = return_value_;
         *value = mem->stat_n;
+    }
+    else if (!strcmp("hpipm_lq_sum", field))
+    {
+        double *value = return_value_;
+        int stat_col = mem->stat_n - 2;
+        *value = 0.0;
+        if (config->qp_solver->qp_solver->get_nlp_stats != NULL && stat_col >= 0 && stat_col < mem->stat_n &&
+            mem->stat_m > 1)
+        {
+            int n_rows = nlp_mem->iter < mem->stat_m ? nlp_mem->iter : mem->stat_m - 1;
+            for (int iter = 1; iter <= n_rows; iter++)
+                *value += mem->stat[iter * mem->stat_n + stat_col];
+        }
+    }
+    else if (!strcmp("hpipm_itref_c_sum", field))
+    {
+        double *value = return_value_;
+        int stat_col = mem->stat_n - 1;
+        *value = 0.0;
+        if (config->qp_solver->qp_solver->get_nlp_stats != NULL && stat_col >= 0 && stat_col < mem->stat_n &&
+            mem->stat_m > 1)
+        {
+            int n_rows = nlp_mem->iter < mem->stat_m ? nlp_mem->iter : mem->stat_m - 1;
+            for (int iter = 1; iter <= n_rows; iter++)
+                *value += mem->stat[iter * mem->stat_n + stat_col];
+        }
     }
     else if (!strcmp("qp_xcond_dims", field))
     {

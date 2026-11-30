@@ -3,29 +3,7 @@
  *
  * This file is part of acados.
  *
- * The 2-Clause BSD License
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions are met:
- *
- * 1. Redistributions of source code must retain the above copyright notice,
- * this list of conditions and the following disclaimer.
- *
- * 2. Redistributions in binary form must reproduce the above copyright notice,
- * this list of conditions and the following disclaimer in the documentation
- * and/or other materials provided with the distribution.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
- * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
- * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
- * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
- * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
- * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
- * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
- * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
- * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
- * POSSIBILITY OF SUCH DAMAGE.;
+ * Licensed under the 2-Clause BSD License.
  */
 
 
@@ -44,6 +22,7 @@
 #include "acados/ocp_nlp/ocp_nlp_cost_nls.h"
 #include "acados/ocp_nlp/ocp_nlp_cost_conl.h"
 #include "acados/ocp_nlp/ocp_nlp_dynamics_cont.h"
+#include "acados/ocp_nlp/ocp_nlp_dynamics_cont_with_cost.h"
 #include "acados/ocp_nlp/ocp_nlp_dynamics_disc.h"
 #include "acados/ocp_nlp/ocp_nlp_constraints_bgh.h"
 #include "acados/ocp_nlp/ocp_nlp_constraints_bgp.h"
@@ -61,12 +40,13 @@
 #include "acados/ocp_nlp/ocp_nlp_sqp_with_feasible_qp.h"
 #include "acados/ocp_nlp/ocp_nlp_sqp_rti.h"
 #include "acados/ocp_nlp/ocp_nlp_ddp.h"
+#include "acados/dense_qp/dense_qp_common.h"
 #include "acados/utils/mem.h"
 #include "acados/utils/strsep.h"
 
 // blasfeo
 #include "blasfeo/include/blasfeo_d_blas.h"
-
+#include "blasfeo/include/blasfeo_d_aux.h"
 
 /************************************************
 * plan
@@ -313,6 +293,30 @@ ocp_nlp_config *ocp_nlp_config_create(ocp_nlp_plan_t plan)
                 sim_solver_t solver_name = plan.sim_solver_plan[i].sim_solver;
 
                 switch (solver_name)
+                {
+                    case ERK:
+                        sim_erk_config_initialize_default(config->dynamics[i]->sim_solver);
+                        break;
+                    case IRK:
+                        sim_irk_config_initialize_default(config->dynamics[i]->sim_solver);
+                        break;
+                    case GNSF:
+                        sim_gnsf_config_initialize_default(config->dynamics[i]->sim_solver);
+                        break;
+                    case LIFTED_IRK:
+                        sim_lifted_irk_config_initialize_default(config->dynamics[i]->sim_solver);
+                        break;
+                    default:
+                        printf("\nerror: ocp_nlp_config_create: unsupported plan->sim_solver\n");
+                        exit(1);
+                }
+
+                break;
+            case CONTINUOUS_MODEL_WITH_COST:
+                ocp_nlp_dynamics_cont_with_cost_config_initialize_default(config->dynamics[i], i);
+                sim_solver_t solver_name_cost = plan.sim_solver_plan[i].sim_solver;
+
+                switch (solver_name_cost)
                 {
                     case ERK:
                         sim_erk_config_initialize_default(config->dynamics[i]->sim_solver);
@@ -797,6 +801,10 @@ int ocp_nlp_dims_get_total_from_attr(ocp_nlp_config *config, ocp_nlp_dims *dims,
     {
         return dims->nh_total;
     }
+    else if (!strcmp(field, "yref") || !strcmp(field, "y_ref") || !strcmp(field, "ny"))
+    {
+        return dims->ny_total;
+    }
     else
     {
         printf("\nerror: ocp_nlp_dims_get_total_from_attr: field %s not available\n", field);
@@ -843,10 +851,6 @@ int ocp_nlp_dims_get_from_attr(ocp_nlp_config *config, ocp_nlp_dims *dims, ocp_n
     else if (!strcmp(field, "lam"))
     {
         return 2*dims->ni[stage];
-    }
-    else if (!strcmp(field, "s"))
-    {
-        return 2*dims->ns[stage];
     }
     else if (!strcmp(field, "sl") || !strcmp(field, "su") ||
              !strcmp(field, "zl") || !strcmp(field, "zu") ||
@@ -963,6 +967,10 @@ void ocp_nlp_constraint_dims_get_from_attr(ocp_nlp_config *config, ocp_nlp_dims 
                                             "ni", &dims_out[0]);
         dims_out[0] *= 2;
     }
+    else if (!strcmp(field, "idxs_rev"))
+    {
+        dims_out[0] = dims->ni[stage] - dims->ns[stage];
+    }
     // matrices
     else if (!strcmp(field, "C"))
     {
@@ -1050,12 +1058,21 @@ void ocp_nlp_qp_dims_get_from_attr(ocp_nlp_config *config, ocp_nlp_dims *dims, o
         dims_out[0] = 1;
         dims_out[1] = dims->nb[stage] + dims->ng[stage] + dims->ni_nl[stage];
     }
-    else if (!strcmp(field, "zl") || !strcmp(field, "zu") || !strcmp(field, "Zl") || !strcmp(field, "Zu")  || !strcmp(field, "idxs"))
+    else if (!strcmp(field, "idxe") || !strcmp(field, "relaxed_idxe"))
+    {
+        config->constraints[stage]->dims_get(config->constraints[stage], dims->constraints[stage],
+            "ne", &dims_out[0]);
+        dims_out[1] = 1;
+    }
+    else if (!strcmp(field, "zl") || !strcmp(field, "zu") || !strcmp(field, "Zl") || !strcmp(field, "Zu")
+          || !strcmp(field, "idxs") || !strcmp(field, "lls_mask") || !strcmp(field, "lus_mask")
+          || !strcmp(field, "lls") || !strcmp(field, "lus"))
     {
         config->qp_solver->dims_get(config->qp_solver, dims->qp_solver, stage, "ns", &dims_out[0]);
         dims_out[1] = 1;
     }
-    else if (!strcmp(field, "relaxed_zl") || !strcmp(field, "relaxed_zu") || !strcmp(field, "relaxed_Zl") || !strcmp(field, "relaxed_Zu")  || !strcmp(field, "relaxed_idxs"))
+    else if (!strcmp(field, "relaxed_zl") || !strcmp(field, "relaxed_zu") || !strcmp(field, "relaxed_Zl") || !strcmp(field, "relaxed_Zu")  || !strcmp(field, "relaxed_idxs")
+          || !strcmp(field, "relaxed_lls") || !strcmp(field, "relaxed_lus") || !strcmp(field, "relaxed_lls_mask") || !strcmp(field, "relaxed_lus_mask"))
     {
         config->relaxed_qp_solver->dims_get(config->relaxed_qp_solver, dims->relaxed_qp_solver, stage, "ns", &dims_out[0]);
         dims_out[1] = 1;
@@ -1076,17 +1093,17 @@ void ocp_nlp_qp_dims_get_from_attr(ocp_nlp_config *config, ocp_nlp_dims *dims, o
         config->qp_solver->dims_get(config->qp_solver, dims->qp_solver, stage, "ng", &dims_out[0]);
         dims_out[1] = dims->nu[stage];
     }
-    else if (!strcmp(field, "lg") || !strcmp(field, "ug"))
+    else if (!strcmp(field, "lg") || !strcmp(field, "ug") || !strcmp(field, "lg_mask") || !strcmp(field, "ug_mask"))
     {
         config->qp_solver->dims_get(config->qp_solver, dims->qp_solver, stage, "ng", &dims_out[0]);
         dims_out[1] = 1;
     }
-    else if (!strcmp(field, "lbx") || !strcmp(field, "ubx") || !strcmp(field, "idxbx"))
+    else if (!strcmp(field, "lbx") || !strcmp(field, "ubx") || !strcmp(field, "idxbx") || !strcmp(field, "lbx_mask") || !strcmp(field, "ubx_mask"))
     {
         config->qp_solver->dims_get(config->qp_solver, dims->qp_solver, stage, "nbx", &dims_out[0]);
         dims_out[1] = 1;
     }
-    else if (!strcmp(field, "lbu") || !strcmp(field, "ubu") || !strcmp(field, "idxbu"))
+    else if (!strcmp(field, "lbu") || !strcmp(field, "ubu") || !strcmp(field, "idxbu") || !strcmp(field, "lbu_mask") || !strcmp(field, "ubu_mask"))
     {
         config->qp_solver->dims_get(config->qp_solver, dims->qp_solver, stage, "nbu", &dims_out[0]);
         dims_out[1] = 1;
@@ -1110,7 +1127,7 @@ void ocp_nlp_qp_dims_get_from_attr(ocp_nlp_config *config, ocp_nlp_dims *dims, o
         config->relaxed_qp_solver->dims_get(config->relaxed_qp_solver, dims->relaxed_qp_solver, stage, "ng", &dims_out[0]);
         dims_out[1] = dims->nu[stage];
     }
-    else if (!strcmp(field, "relaxed_lg") || !strcmp(field, "relaxed_ug"))
+    else if (!strcmp(field, "relaxed_lg") || !strcmp(field, "relaxed_ug") || !strcmp(field, "relaxed_lg_mask") || !strcmp(field, "relaxed_ug_mask"))
     {
         config->relaxed_qp_solver->dims_get(config->relaxed_qp_solver, dims->relaxed_qp_solver, stage, "ng", &dims_out[0]);
         dims_out[1] = 1;
@@ -1123,16 +1140,23 @@ void ocp_nlp_qp_dims_get_from_attr(ocp_nlp_config *config, ocp_nlp_dims *dims, o
         dims_out[0] += tmp_int;
         dims_out[1] = 1;
     }
-    else if (!strcmp(field, "relaxed_lbx") || !strcmp(field, "relaxed_ubx") || !strcmp(field, "relaxed_idxbx"))
+    else if (!strcmp(field, "relaxed_lbx") || !strcmp(field, "relaxed_ubx") || !strcmp(field, "relaxed_idxbx") || !strcmp(field, "relaxed_lbx_mask") || !strcmp(field, "relaxed_ubx_mask"))
     {
         config->relaxed_qp_solver->dims_get(config->relaxed_qp_solver, dims->relaxed_qp_solver, stage, "nbx", &dims_out[0]);
         dims_out[1] = 1;
     }
-    else if (!strcmp(field, "relaxed_lbu") || !strcmp(field, "relaxed_ubu") || !strcmp(field, "relaxed_idxbu"))
+    else if (!strcmp(field, "relaxed_lbu") || !strcmp(field, "relaxed_ubu") || !strcmp(field, "relaxed_idxbu") || !strcmp(field, "relaxed_lbu_mask") || !strcmp(field, "relaxed_ubu_mask"))
     {
         config->relaxed_qp_solver->dims_get(config->relaxed_qp_solver, dims->relaxed_qp_solver, stage, "nbu", &dims_out[0]);
         dims_out[1] = 1;
     }
+    // full condensing
+    else if (!strcmp(field, "fcond_H"))
+    {
+        config->qp_solver->dims_get(config->qp_solver, dims->qp_solver, stage, "fcond_nv", &dims_out[0]);
+        config->qp_solver->dims_get(config->qp_solver, dims->qp_solver, stage, "fcond_nv", &dims_out[1]);
+    }
+    // partial condensing
     else if (!strcmp(field, "pcond_R"))
     {
         config->qp_solver->dims_get(config->qp_solver, dims->qp_solver, stage, "pcond_nu", &dims_out[0]);
@@ -1380,6 +1404,22 @@ void ocp_nlp_solver_reset_qp_memory(ocp_nlp_solver *solver, ocp_nlp_in *nlp_in, 
                                     solver->opts, solver->mem, solver->work);
 }
 
+void ocp_nlp_solver_reset_integrator_memory(ocp_nlp_solver *solver, ocp_nlp_in *nlp_in, ocp_nlp_out *nlp_out)
+{
+    ocp_nlp_config *config = solver->config;
+    ocp_nlp_memory *nlp_mem;
+    ocp_nlp_opts *nlp_opts;
+    ocp_nlp_workspace *nlp_work;
+    config->get(config, solver->dims, solver->mem, "nlp_mem", &nlp_mem);
+    config->opts_get(config, solver->opts, "nlp_opts", &nlp_opts);
+    config->work_get(config, solver->dims, solver->work, "nlp_work", &nlp_work);
+
+    for (int i = 0; i < solver->dims->N; i++)
+    {
+        solver->config->dynamics[i]->reset(solver->config->dynamics[i], solver->dims->dynamics[i], nlp_in->dynamics[i], nlp_opts->dynamics[i], nlp_mem->dynamics[i], nlp_work->dynamics[i]);
+    }
+}
+
 
 int ocp_nlp_solve(ocp_nlp_solver *solver, ocp_nlp_in *nlp_in, ocp_nlp_out *nlp_out)
 {
@@ -1473,7 +1513,7 @@ void ocp_nlp_eval_params_jac(ocp_nlp_solver *solver, ocp_nlp_in *nlp_in, ocp_nlp
 
 void ocp_nlp_eval_solution_sens_adj_p(ocp_nlp_solver *solver, ocp_nlp_in *nlp_in, ocp_nlp_out *sens_nlp_out, const char *field, int stage, double *out)
 {
-    solver->config->eval_solution_sens_adj_p(solver->config, solver->dims, solver->opts, solver->mem, solver->work, sens_nlp_out, field, stage, out);
+    solver->config->eval_solution_sens_adj_p(solver->config, solver->dims, nlp_in, solver->opts, solver->mem, solver->work, sens_nlp_out, field, stage, out);
 }
 
 
@@ -1482,131 +1522,6 @@ void ocp_nlp_get(ocp_nlp_solver *solver, const char *field, void *return_value_)
     solver->config->get(solver->config, solver->dims, solver->mem, field, return_value_);
 }
 
-
-
-static void get_from_qp_in(ocp_qp_in *qp_in, int stage, const char *field, void *value)
-{
-    if (!strcmp(field, "A"))
-    {
-        double *double_values = value;
-        d_ocp_qp_get_A(stage, qp_in, double_values);
-    }
-    else if (!strcmp(field, "B"))
-    {
-        double *double_values = value;
-        d_ocp_qp_get_B(stage, qp_in, double_values);
-    }
-    else if (!strcmp(field, "b"))
-    {
-        double *double_values = value;
-        d_ocp_qp_get_b(stage, qp_in, double_values);
-    }
-    else if (!strcmp(field, "Q"))
-    {
-        double *double_values = value;
-        d_ocp_qp_get_Q(stage, qp_in, double_values);
-    }
-    else if (!strcmp(field, "R"))
-    {
-        double *double_values = value;
-        d_ocp_qp_get_R(stage, qp_in, double_values);
-    }
-    else if (!strcmp(field, "S"))
-    {
-        double *double_values = value;
-        d_ocp_qp_get_S(stage, qp_in, double_values);
-    }
-    else if (!strcmp(field, "r"))
-    {
-        double *double_values = value;
-        d_ocp_qp_get_r(stage, qp_in, double_values);
-    }
-    else if (!strcmp(field, "q"))
-    {
-        double *double_values = value;
-        d_ocp_qp_get_q(stage, qp_in, double_values);
-    }
-    else if (!strcmp(field, "lbx"))
-    {
-        double *double_values = value;
-        d_ocp_qp_get_lbx(stage, qp_in, double_values);
-    }
-    else if (!strcmp(field, "ubx"))
-    {
-        double *double_values = value;
-        d_ocp_qp_get_ubx(stage, qp_in, double_values);
-    }
-    else if (!strcmp(field, "lbu"))
-    {
-        double *double_values = value;
-        d_ocp_qp_get_lbu(stage, qp_in, double_values);
-    }
-    else if (!strcmp(field, "ubu"))
-    {
-        double *double_values = value;
-        d_ocp_qp_get_ubu(stage, qp_in, double_values);
-    }
-    else if (!strcmp(field, "C"))
-    {
-        double *double_values = value;
-        d_ocp_qp_get_C(stage, qp_in, double_values);
-    }
-    else if (!strcmp(field, "D"))
-    {
-        double *double_values = value;
-        d_ocp_qp_get_D(stage, qp_in, double_values);
-    }
-    else if (!strcmp(field, "lg"))
-    {
-        double *double_values = value;
-        d_ocp_qp_get_lg(stage, qp_in, double_values);
-    }
-    else if (!strcmp(field, "ug"))
-    {
-        double *double_values = value;
-        d_ocp_qp_get_ug(stage, qp_in, double_values);
-    }
-    else if (!strcmp(field, "zl"))
-    {
-        double *double_values = value;
-        d_ocp_qp_get_zl(stage, qp_in, double_values);
-    }
-    else if (!strcmp(field, "zu"))
-    {
-        double *double_values = value;
-        d_ocp_qp_get_zu(stage, qp_in, double_values);
-    }
-    else if (!strcmp(field, "Zl"))
-    {
-        double *double_values = value;
-        d_ocp_qp_get_Zl(stage, qp_in, double_values);
-    }
-    else if (!strcmp(field, "Zu"))
-    {
-        double *double_values = value;
-        d_ocp_qp_get_Zu(stage, qp_in, double_values);
-    }
-    else if (!strcmp(field, "idxs"))
-    {
-        int *int_values = value;
-        d_ocp_qp_get_idxs(stage, qp_in, int_values);
-    }
-    else if (!strcmp(field, "idxs_rev"))
-    {
-        int *int_values = value;
-        d_ocp_qp_get_idxs_rev(stage, qp_in, int_values);
-    }
-    else if (!strcmp(field, "idxb"))
-    {
-        int *int_values = value;
-        d_ocp_qp_get_idxb(stage, qp_in, int_values);
-    }
-    else
-    {
-        printf("\nerror: ocp_nlp_get_at_stage: field %s not available\n", field);
-        exit(1);
-    }
-}
 
 
 void ocp_nlp_get_at_stage(ocp_nlp_solver *solver, int stage, const char *field, void *value)
@@ -1664,9 +1579,15 @@ void ocp_nlp_get_at_stage(ocp_nlp_solver *solver, int stage, const char *field, 
             printf("\nwarning: S_p requested at terminal stage %d; returning empty.\n", stage);
         }
     }
-    else if (!strcmp(field, "ineq_fun") || !strcmp(field, "res_stat") || !strcmp(field, "res_eq"))
+    else if (!strcmp(field, "ineq_fun") || !strcmp(field, "res_stat") || !strcmp(field, "res_eq") || !strcmp(field, "cost_value") || !strcmp(field, "slack_cost_value"))
     {
         ocp_nlp_memory_get_at_stage(config, dims, nlp_mem, stage, field, value);
+    }
+    else if (!strcmp(field, "fcond_H"))
+    {
+        dense_qp_in *fcond_qp_in;
+        ocp_nlp_get(solver, "qp_xcond_in", &fcond_qp_in);
+        d_dense_qp_get_H(fcond_qp_in, value);
     }
     else if (!strcmp(field, "pcond_Q"))
     {
@@ -1776,7 +1697,7 @@ void ocp_nlp_get_at_stage(ocp_nlp_solver *solver, int stage, const char *field, 
         {
             ocp_nlp_get(solver, "relaxed_qp_in", &qp_in);
             field_name_getter = field+module_length+1;
-            get_from_qp_in(qp_in, stage, field_name_getter, value);
+            ocp_qp_in_get(qp_in, stage, field_name_getter, value);
         }
         else if ( ptr_module!=NULL && (!strcmp(ptr_module, "qpscaling")) )
         {
@@ -1787,7 +1708,7 @@ void ocp_nlp_get_at_stage(ocp_nlp_solver *solver, int stage, const char *field, 
         else
         {
             qp_in = nlp_mem->qp_in;
-            get_from_qp_in(qp_in, stage, field_name_getter, value);
+            ocp_qp_in_get(qp_in, stage, field_name_getter, value);
         }
     }
 }
@@ -1907,6 +1828,13 @@ void ocp_nlp_get_all(ocp_nlp_solver *solver, ocp_nlp_in *in, ocp_nlp_out *out, c
                 double_values[tmp_offset + ii] = in->parameter_values[stage][ii];
             }
             tmp_offset += tmp_int;
+        }
+    }
+    else if (!strcmp(field, "cost_value") || !strcmp(field, "slack_cost_value"))
+    {
+        for (stage = 0; stage < N+1; stage++)
+        {
+            ocp_nlp_get_at_stage(solver, stage, field, &double_values[stage]);
         }
     }
     else
@@ -2061,4 +1989,14 @@ void ocp_nlp_set(ocp_nlp_solver *solver, int stage, const char *field, void *val
         printf("\nerror: ocp_nlp_set: field %s not available\n", field);
         exit(1);
     }
+}
+
+
+void ocp_nlp_dump_last_qp_to_json(ocp_nlp_solver *solver, const char *filename)
+{
+    ocp_nlp_dims *nlp_dims = solver->dims;
+    ocp_nlp_config *nlp_config = solver->config;
+    ocp_qp_in *qp_in;
+    nlp_config->get(nlp_config, nlp_dims, solver->mem, "qp_in", &qp_in);
+    ocp_qp_in_dump_to_json(qp_in, filename);
 }

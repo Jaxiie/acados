@@ -3,29 +3,7 @@
  *
  * This file is part of acados.
  *
- * The 2-Clause BSD License
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions are met:
- *
- * 1. Redistributions of source code must retain the above copyright notice,
- * this list of conditions and the following disclaimer.
- *
- * 2. Redistributions in binary form must reproduce the above copyright notice,
- * this list of conditions and the following disclaimer in the documentation
- * and/or other materials provided with the distribution.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
- * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
- * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
- * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
- * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
- * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
- * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
- * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
- * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
- * POSSIBILITY OF SUCH DAMAGE.;
+ * Licensed under the 2-Clause BSD License.
  */
 
 // This is a template based custom_update function
@@ -35,7 +13,7 @@
 #include <math.h>
 
 #include "custom_update_function.h"
-#include "acados_solver_{{ model.name }}.h"
+#include "acados_solver_{{ name }}.h"
 #include "acados_c/ocp_nlp_interface.h"
 #include "acados/utils/mem.h"
 
@@ -74,6 +52,19 @@ typedef struct custom_memory
     // feedback gain matrix
     struct blasfeo_dmat K_mat;                           // shape = (nu, nx)
 
+    {%- if (code_gen_options.sens_forw_p) and (zoro_description.nonlinear_uncertainty_mode != "NONE" or zoro_description.input_Sigma_p or zoro_description.input_Sigma_p_diag) %}
+        // parameter covariance and parameter-sensitivity propagation
+        struct blasfeo_dmat Sigma_p_mat;      // shape = (np, np)
+    {%- if zoro_description.nonlinear_uncertainty_mode != "NONE" %}
+        struct blasfeo_dmat S_p_mat;          // shape = (nx, np)
+    {%- if zoro_description.nonlinear_uncertainty_mode == "CONSTANT" %}
+        struct blasfeo_dmat Pi_mat;           // shape = (nx, np)
+        struct blasfeo_dmat temp_Pi_mat;      // shape = (nx, np)
+        struct blasfeo_dmat P_w_mat;          // shape = (nx, nx)
+    {%- endif %}
+    {%- endif %}
+    {%- endif %}
+
     struct blasfeo_dmat dct_dux;             // shape = (nlbu_t + nlbx_t + nlg_t + nlh_t + nubu_t + nubx_t + nug_t + nuh_t, nx + nu)
     // Jacobian of tightened constraints wrt [u,x].
     struct blasfeo_dmat scaled_dct_dux;      // shape = (nlbu_t + nlbx_t + nlg_t + nlh_t + nubu_t + nubx_t + nug_t + nuh_t, nx + nu)
@@ -92,11 +83,17 @@ typedef struct custom_memory
     // K@P_k, K@P_k@K^T
     struct blasfeo_dmat temp_KP_mat;                     // shape = (nu, nx)
     struct blasfeo_dmat temp_KPK_mat;                    // shape = (nu, nu)
-    // C + D @ K, (C + D @ K) @ P_k
+    // C - D @ K, (C - D @ K) @ P_k
     struct blasfeo_dmat temp_CaDK_mat;                   // shape = (ngh_me_max, nx)
     struct blasfeo_dmat temp_CaDKmP_mat;                 // shape = (ngh_me_max, nx)
     struct blasfeo_dmat temp_beta_mat;                   // shape = (ngh_me_max, ngh_me_max)
 
+{%- if (code_gen_options.sens_forw_p) and zoro_description.nonlinear_uncertainty_mode != "NONE" %}
+    // SpSig = S_p@Sigma_p
+    struct blasfeo_dmat temp_SpSig_mat;   // shape = (nx, np)
+    // S_p@Sigma_p@S_p^T + GWG (or Π Σ_p Π^T in CONSTANT mode)
+    struct blasfeo_dmat temp_GSp_mat;     // shape = (nx, nx)
+{%- endif %}
 
     // matrices for Riccati recursion
     struct blasfeo_dmat *riccati_K_buffer;               // shape = N * (nu, nx)
@@ -129,6 +126,11 @@ typedef struct custom_memory
     double *d_Dgh_mat;                                   // shape = (ng+nh, nu)
     double *d_Cgh_e_mat;                                 // shape = (ng_e+nh_e, nx)
     double *d_state_vec;
+
+{%- if (code_gen_options.sens_forw_p) and zoro_description.nonlinear_uncertainty_mode != "NONE" %}
+    double *d_S_p;                                      // shape = (nx*np,) dense S_p stage buffer
+{%- endif %}
+
     // upper and lower bounds on state variables
     double *d_lbx;                                       // shape = (nbx,)
     double *d_ubx;                                       // shape = (nbx,)
@@ -175,6 +177,7 @@ typedef struct custom_memory
 
     int offset_W_diag;
     int offset_W_add_diag;
+    int offset_Sigma_p;
     int offset_P_out;
 
     double tau;
@@ -194,6 +197,7 @@ static int custom_memory_calculate_size(ocp_nlp_config *nlp_config, ocp_nlp_dims
     int nx = {{ dims.nx }};
     int nu = {{ dims.nu }};
     int nw = {{ zoro_description.nw }};
+    int np = {{ dims.np }}; // Number of zoRO-specific uncertain parameters
 
     int ng = {{ dims.ng }};
     int nh = {{ dims.nh }};
@@ -244,6 +248,22 @@ static int custom_memory_calculate_size(ocp_nlp_config *nlp_config, ocp_nlp_dims
     size += blasfeo_memsize_dmat(ngh_me_max, ngh_me_max);       // temp_beta_mat
     // NOTE: Covariance matrix of the additive noise (used if input_W_add_diag)
     size += blasfeo_memsize_dmat(nw, nw);  // W_stage_mat
+    // Allocate Sigma_p memory if inputs are requested, even if mode is NONE
+{%- if (code_gen_options.sens_forw_p) and (zoro_description.nonlinear_uncertainty_mode != "NONE" or zoro_description.input_Sigma_p or zoro_description.input_Sigma_p_diag) %}
+    size += blasfeo_memsize_dmat(np, np);  // Sigma_p_mat
+    // Only allocate computation buffers if mode != NONE
+{%- if zoro_description.nonlinear_uncertainty_mode != "NONE" %}
+    size += blasfeo_memsize_dmat(nx, np);  // S_p_mat
+    size += blasfeo_memsize_dmat(nx, np);  // temp_SpSig_mat
+    size += blasfeo_memsize_dmat(nx, nx);  // temp_GSp_mat
+{%- if zoro_description.nonlinear_uncertainty_mode == "CONSTANT" %}
+    size += blasfeo_memsize_dmat(nx, np);  // Pi_mat
+    size += blasfeo_memsize_dmat(nx, np);  // temp_Pi_mat
+    size += blasfeo_memsize_dmat(nx, nx);  // P_w_mat
+{%- endif %}
+{%- endif %}
+    size += nx * np * sizeof(double);      // d_S_p
+{%- endif %}
 
 {%- if zoro_description.feedback_optimization_mode != "CONSTANT_FEEDBACK" %}
     // Riccati specific memory
@@ -288,6 +308,7 @@ static custom_memory *custom_memory_assign(ocp_nlp_config *nlp_config, ocp_nlp_d
     int nx = {{ dims.nx }};
     int nu = {{ dims.nu }};
     int nw = {{ zoro_description.nw }};
+    int np = {{ dims.np }};
 
     int ng = {{ dims.ng }};
     int nh = {{ dims.nh }};
@@ -342,6 +363,20 @@ static custom_memory *custom_memory_assign(ocp_nlp_config *nlp_config, ocp_nlp_d
     assign_and_advance_blasfeo_dmat_mem(ngh_me_max, nx, &mem->temp_CaDKmP_mat, &c_ptr);
     assign_and_advance_blasfeo_dmat_mem(ngh_me_max, ngh_me_max, &mem->temp_beta_mat, &c_ptr);
 
+{%- if (code_gen_options.sens_forw_p) and (zoro_description.nonlinear_uncertainty_mode != "NONE" or zoro_description.input_Sigma_p or zoro_description.input_Sigma_p_diag) %}
+    assign_and_advance_blasfeo_dmat_mem(np, np, &mem->Sigma_p_mat,   &c_ptr);
+{%- if zoro_description.nonlinear_uncertainty_mode != "NONE" %}
+    assign_and_advance_blasfeo_dmat_mem(nx, np, &mem->S_p_mat,       &c_ptr);
+    assign_and_advance_blasfeo_dmat_mem(nx, np, &mem->temp_SpSig_mat,&c_ptr);
+    assign_and_advance_blasfeo_dmat_mem(nx, nx, &mem->temp_GSp_mat,  &c_ptr);
+{%- if zoro_description.nonlinear_uncertainty_mode == "CONSTANT" %}
+    assign_and_advance_blasfeo_dmat_mem(nx, np, &mem->Pi_mat,        &c_ptr);
+    assign_and_advance_blasfeo_dmat_mem(nx, np, &mem->temp_Pi_mat,   &c_ptr);
+    assign_and_advance_blasfeo_dmat_mem(nx, nx, &mem->P_w_mat,       &c_ptr);
+{%- endif %}
+{%- endif %}
+{%- endif %}
+
 {%- if zoro_description.feedback_optimization_mode != "CONSTANT_FEEDBACK" %}
     for (int ii = 0; ii < N; ii++)
     {
@@ -387,6 +422,9 @@ static custom_memory *custom_memory_assign(ocp_nlp_config *nlp_config, ocp_nlp_d
     assign_and_advance_double((ng + nh)*nu, &mem->d_Dgh_mat, &c_ptr);
     assign_and_advance_double((ng_e + nh_e)*nx, &mem->d_Cgh_e_mat, &c_ptr);
     assign_and_advance_double(nx, &mem->d_state_vec, &c_ptr);
+{%- if (code_gen_options.sens_forw_p) and zoro_description.nonlinear_uncertainty_mode != "NONE" %}
+    assign_and_advance_double(nx*np, &mem->d_S_p, &c_ptr);
+{%- endif %}
     assign_and_advance_double(nbx, &mem->d_lbx, &c_ptr);
     assign_and_advance_double(nbx, &mem->d_ubx, &c_ptr);
     assign_and_advance_double(nbx_e, &mem->d_lbx_e, &c_ptr);
@@ -435,9 +473,16 @@ static custom_memory *custom_memory_assign(ocp_nlp_config *nlp_config, ocp_nlp_d
     mem->offset_W_add_diag += nw;  // W_diag
 {% endif %}
 
-    mem->offset_P_out = mem->offset_W_add_diag;
+    mem->offset_Sigma_p = mem->offset_W_add_diag;
 {%- if zoro_description.input_W_add_diag %}
-    mem->offset_P_out += N * nw;
+    mem->offset_Sigma_p += N * nw;
+{% endif %}
+
+    mem->offset_P_out = mem->offset_Sigma_p;
+{%- if zoro_description.input_Sigma_p_diag %}
+    mem->offset_P_out += np;
+{%- elif zoro_description.input_Sigma_p %}
+    mem->offset_P_out += np*np;
 {% endif %}
 
     mem->tau = 1.0;
@@ -450,12 +495,12 @@ static custom_memory *custom_memory_assign(ocp_nlp_config *nlp_config, ocp_nlp_d
 
 
 
-static void *custom_memory_create({{ model.name }}_solver_capsule* capsule)
+static void *custom_memory_create({{ name }}_solver_capsule* capsule)
 {
     // printf("\nin custom_memory_create_function\n");
 
-    ocp_nlp_dims *nlp_dims = {{ model.name }}_acados_get_nlp_dims(capsule);
-    ocp_nlp_config *nlp_config = {{ model.name }}_acados_get_nlp_config(capsule);
+    ocp_nlp_dims *nlp_dims = {{ name }}_acados_get_nlp_dims(capsule);
+    ocp_nlp_config *nlp_config = {{ name }}_acados_get_nlp_config(capsule);
     acados_size_t bytes = custom_memory_calculate_size(nlp_config, nlp_dims);
 
     void *ptr = acados_calloc(1, bytes);
@@ -473,6 +518,7 @@ static void custom_val_init_function(ocp_nlp_dims *nlp_dims, ocp_nlp_in *nlp_in,
     int nx = {{ dims.nx }};
     int nu = {{ dims.nu }};
     int nw = {{ zoro_description.nw }};
+    int np = {{ dims.np }};
 
     int ng = {{ dims.ng }};
     int nh = {{ dims.nh }};
@@ -566,6 +612,15 @@ static void custom_val_init_function(ocp_nlp_dims *nlp_dims, ocp_nlp_in *nlp_in,
     blasfeo_dgein1({{zoro_description.P0_mat[ir][ic]}}, &custom_mem->uncertainty_matrix_buffer[0], {{ir}}, {{ic}});
     {%- endfor %}
 {%- endfor %}
+
+    /* Initialize the Sigma_p matrix */
+{%- if (code_gen_options.sens_forw_p) and zoro_description.nonlinear_uncertainty_mode != "NONE" %}
+{%- for ir in range(end=dims.np) %}
+    {%- for ic in range(end=dims.np) %}
+    blasfeo_dgein1({{zoro_description.Sigma_p_mat[ir][ic]}}, &custom_mem->Sigma_p_mat, {{ir}}, {{ic}});
+    {%- endfor %}
+{%- endfor %}
+{%- endif %}
 
     /* Initialize the feedback gain matrix */
 {%- for ir in range(end=dims.nu) %}
@@ -678,13 +733,13 @@ static void custom_val_init_function(ocp_nlp_dims *nlp_dims, ocp_nlp_in *nlp_in,
 }
 
 
-int custom_update_init_function({{ model.name }}_solver_capsule* capsule)
+int custom_update_init_function({{ name }}_solver_capsule* capsule)
 {
     capsule->custom_update_memory = custom_memory_create(capsule);
-    ocp_nlp_in *nlp_in = {{ model.name }}_acados_get_nlp_in(capsule);
+    ocp_nlp_in *nlp_in = {{ name }}_acados_get_nlp_in(capsule);
 
-    ocp_nlp_dims *nlp_dims = {{ model.name }}_acados_get_nlp_dims(capsule);
-    ocp_nlp_solver *nlp_solver = {{ model.name }}_acados_get_nlp_solver(capsule);
+    ocp_nlp_dims *nlp_dims = {{ name }}_acados_get_nlp_dims(capsule);
+    ocp_nlp_solver *nlp_solver = {{ name }}_acados_get_nlp_solver(capsule);
     custom_val_init_function(nlp_dims, nlp_in, nlp_solver, capsule->custom_update_memory);
     return 1;
 }
@@ -695,9 +750,9 @@ static void compute_gh_beta(struct blasfeo_dmat* K_mat, struct blasfeo_dmat* C_m
                          struct blasfeo_dmat* P_mat,
                          int n_cstr, int nx, int nu)
 {
-    // (C+DK)@P@(C^T+K^TD^T)
-    // CaDK_mat = C_mat + D_mat @ K_mat
-    blasfeo_dgemm_nn(n_cstr, nx, nu, 1.0, D_mat, 0, 0,
+    // (C-DK)@P@(C^T-K^TD^T)
+    // CaDK_mat = C_mat - D_mat @ K_mat
+    blasfeo_dgemm_nn(n_cstr, nx, nu, -1.0, D_mat, 0, 0,
                         K_mat, 0, 0, 1.0,
                         C_mat, 0, 0, CaDK_mat, 0, 0);
     // CaDKmP_mat = CaDK_mat @ P_mat
@@ -837,14 +892,92 @@ static void compute_GWG_stagewise_varying(ocp_nlp_solver* solver, custom_memory*
 }
 {% endif %}
 
+{%- if (code_gen_options.sens_forw_p) and (zoro_description.input_Sigma_p_diag or zoro_description.input_Sigma_p) %}
+/**
+ * @brief Reset Sigma_p from the streaming payload (diag or full), leaving unchanged entries when using "skip negatives".
+ *
+ * Reads Sigma_p either as a diagonal vector (input_Sigma_p_diag) or a full column-major matrix (input_Sigma_p),
+ * and writes it into the BLASFEO Sigma_p matrix used for the S_p Sigma_p S_p^T contribution.
+ */
+static void reset_Sigma_p_matrix(struct blasfeo_dmat* Sigma_p_mat, double *data)
+{
+    const int np = {{ dims.np }};
+{%- if zoro_description.input_Sigma_p_diag %}
+    for (int i = 0; i < np; ++i)
+    {
+        if (data[i] < 0)
+        {
+            printf("skipping Sigma_p_diag[%d] = %f\n", i, data[i]);
+            continue;
+        }
+        blasfeo_dgein1(data[i], Sigma_p_mat, i, i);
+    }
+{%- elif zoro_description.input_Sigma_p %}
+    blasfeo_pack_dmat(np, np, data, np, Sigma_p_mat, 0, 0);
+{%- endif %}
+}
+
+/**
+ * @brief Build the additive term for covariance propagation: temp_GSp_mat = GWG + S_p Sigma_p S_p^T.
+ *
+ * Copies the base GWG term into temp_GSp_mat and, if enabled, accumulates the parametric uncertainty contribution.
+ * The output temp_GSp_mat is then later passed as the additive term in P_{k+1} = (A-BK) P_k (A-BK)^T + Q.
+ */
+static void build_additive_term(struct blasfeo_dmat* temp_GSp_mat,              // (nx x nx) output
+                                struct blasfeo_dmat* GWG_mat,            // (nx x nx) base
+                                struct blasfeo_dmat* S_p_mat,            // (nx x np)
+                                struct blasfeo_dmat* Sigma_p_mat,        // (np x np)
+                                struct blasfeo_dmat* temp_SpSig_mat,     // (nx x np) scratch
+                                int nx, int np)
+{
+    // temp_SpSig = S_p * Sigma_p
+    blasfeo_dgemm_nn(nx, np, np, 1.0, S_p_mat, 0, 0,
+                     Sigma_p_mat, 0, 0, 0.0,
+                     temp_SpSig_mat, 0, 0, temp_SpSig_mat, 0, 0);
+    // temp_GSp_mat = temp_SpSig * S_p^T + GWG
+    blasfeo_dgemm_nt(nx, nx, np, 1.0, temp_SpSig_mat, 0, 0,
+                     S_p_mat, 0, 0, 1.0,
+                     GWG_mat, 0, 0, temp_GSp_mat, 0, 0);
+}
+{%- endif %}
+
+{%- if (code_gen_options.sens_forw_p) and (zoro_description.nonlinear_uncertainty_mode == "CONSTANT") %}
+
+static void update_Pi_matrix(struct blasfeo_dmat* Pi_next_mat,
+                             struct blasfeo_dmat* AK_mat,
+                             struct blasfeo_dmat* Pi_mat,
+                             struct blasfeo_dmat* S_p_mat,
+                             int nx, int np)
+{
+    blasfeo_dgemm_nn(nx, np, nx, 1.0, AK_mat, 0, 0,
+                     Pi_mat, 0, 0, 0.0,
+                     Pi_next_mat, 0, 0, Pi_next_mat, 0, 0);
+    blasfeo_dgead(nx, np, 1.0, S_p_mat, 0, 0, Pi_next_mat, 0, 0);
+}
+
+static void build_param_cov_term_Pi(struct blasfeo_dmat* Pp_mat,
+                                    struct blasfeo_dmat* Pi_mat,
+                                    struct blasfeo_dmat* Sigma_p_mat,
+                                    struct blasfeo_dmat* temp_PiSig_mat,
+                                    int nx, int np)
+{
+    blasfeo_dgemm_nn(nx, np, np, 1.0, Pi_mat, 0, 0,
+                     Sigma_p_mat, 0, 0, 0.0,
+                     temp_PiSig_mat, 0, 0, temp_PiSig_mat, 0, 0);
+
+    blasfeo_dgemm_nt(nx, nx, np, 1.0, temp_PiSig_mat, 0, 0,
+                     Pi_mat, 0, 0, 0.0,
+                     Pp_mat, 0, 0, Pp_mat, 0, 0);
+}
+{%- endif %}
 
 static void update_riccati_quad_matrices(ocp_nlp_solver *solver, ocp_nlp_memory *nlp_mem, custom_memory* custom_mem, int ii)
 {
     // extract dim
     ocp_nlp_dims* nlp_dims = solver->dims;
     int N = nlp_dims->N;
-	int nbu = {{ dims.nbu}};
-	int nbx = {{ dims.nbx}};
+    int nbu = {{ dims.nbu}};
+    int nbx = {{ dims.nbx}};
     int ng = {{ dims.ng }};
     int nh = {{ dims.nh }};
     int nx = {{ dims.nx }};
@@ -987,7 +1120,7 @@ static void update_riccati_quad_matrices_terminal(ocp_nlp_solver *solver, ocp_nl
     // extract dim
     ocp_nlp_dims* nlp_dims = solver->dims;
     int N = nlp_dims->N;
-	int nbx_e = {{ dims.nbx_e}};
+    int nbx_e = {{ dims.nbx_e}};
     int ng_e = {{ dims.ng_e }};
     int nh_e = {{ dims.nh_e }};
     int nx = {{ dims.nx }};
@@ -1013,7 +1146,7 @@ static void update_riccati_quad_matrices_terminal(ocp_nlp_solver *solver, ocp_nl
 
 {%- if zoro_description.nlh_e_t + zoro_description.nuh_e_t > 0 %}
     // Get C_N
-    ocp_nlp_get_at_stage(solver, N, "C", custom_mem->d_Cgh_mat);
+    ocp_nlp_get_at_stage(solver, N, "C", custom_mem->d_Cgh_e_mat);
 {%- endif %}
 
 {%- if zoro_description.nlg_e_t + zoro_description.nlh_e_t > 0 %}
@@ -1030,9 +1163,9 @@ static void update_riccati_quad_matrices_terminal(ocp_nlp_solver *solver, ocp_nl
 {%- endfor %}
 // lh_e
 {%- for it in zoro_description.idx_lh_e_t %}
-    // NOTE: the d_Cgh_mat is column-major, the first ng_e rows are the Jacobians of the linear constraints
-    blasfeo_pack_dmat(1, nx, custom_mem->d_Cgh_mat + ng_e + {{it}}, ng_e+nh_e, &custom_mem->dcet_dx, ir, 0);
-    blasfeo_pack_dmat(1, nx, custom_mem->d_Cgh_mat + ng_e + {{it}}, ng_e+nh_e, &custom_mem->scaled_dcet_dx, ir, 0);
+    // NOTE: the d_Cgh_e_mat is column-major, the first ng_e rows are the Jacobians of the linear constraints
+    blasfeo_pack_dmat(1, nx, custom_mem->d_Cgh_e_mat + ng_e + {{it}}, ng_e+nh_e, &custom_mem->dcet_dx, ir, 0);
+    blasfeo_pack_dmat(1, nx, custom_mem->d_Cgh_e_mat + ng_e + {{it}}, ng_e+nh_e, &custom_mem->scaled_dcet_dx, ir, 0);
     temp_nominal_val = custom_mem->d_ineq_e_val[ng_e + {{it}}] - sqrt(blasfeo_dvecex1(custom_mem->ineq_backoff_sq_buffer+N, nbx_e + ng_e + {{it}}));
 {%- if zoro_description.feedback_optimization_mode == "RICCATI_BARRIER_1" %}
     blasfeo_dgesc(1, nx, custom_mem->tau / (temp_nominal_val * temp_nominal_val), &custom_mem->scaled_dcet_dx, ir, 0);
@@ -1071,9 +1204,9 @@ static void update_riccati_quad_matrices_terminal(ocp_nlp_solver *solver, ocp_nl
 {%- endfor %}
 // uh_e
 {%- for it in zoro_description.idx_uh_e_t %}
-    // NOTE: the d_Cgh_mat is column-major, the first ng_e rows are the Jacobians of the linear constraints
-    blasfeo_pack_dmat(1, nx, custom_mem->d_Cgh_mat + ng_e + {{it}}, ng_e+nh_e, &custom_mem->dcet_dx, ir, 0);
-    blasfeo_pack_dmat(1, nx, custom_mem->d_Cgh_mat + ng_e + {{it}}, ng_e+nh_e, &custom_mem->scaled_dcet_dx, ir, 0);
+    // NOTE: the d_Cgh_e_mat is column-major, the first ng_e rows are the Jacobians of the linear constraints
+    blasfeo_pack_dmat(1, nx, custom_mem->d_Cgh_e_mat + ng_e + {{it}}, ng_e+nh_e, &custom_mem->dcet_dx, ir, 0);
+    blasfeo_pack_dmat(1, nx, custom_mem->d_Cgh_e_mat + ng_e + {{it}}, ng_e+nh_e, &custom_mem->scaled_dcet_dx, ir, 0);
     temp_nominal_val = - custom_mem->d_ineq_e_val[ng_e + {{it}}] - sqrt(blasfeo_dvecex1(custom_mem->ineq_backoff_sq_buffer+N, nbx_e + ng_e + {{it}}));
 {%- if zoro_description.feedback_optimization_mode == "RICCATI_BARRIER_1" %}
     blasfeo_dgesc(1, nx, custom_mem->tau / (temp_nominal_val * temp_nominal_val), &custom_mem->scaled_dcet_dx, ir, 0);
@@ -1160,6 +1293,7 @@ static void uncertainty_propagate_and_update(ocp_nlp_solver *solver, ocp_nlp_in 
     int N = nlp_dims->N;
     int nx = nlp_dims->nx[0];
     int nu = nlp_dims->nu[0];
+    int np = {{ dims.np }};
     int nx_sqr = nx*nx;
     int nbx = {{ dims.nbx }};
     int nbu = {{ dims.nbu }};
@@ -1173,7 +1307,13 @@ static void uncertainty_propagate_and_update(ocp_nlp_solver *solver, ocp_nlp_in 
     struct blasfeo_dmat *K_mat = &custom_mem->K_mat;
 
 {%- if zoro_description.feedback_optimization_mode != "CONSTANT_FEEDBACK" %}
-    K_mat = &custom_mem->uncertainty_matrix_buffer[0];
+    K_mat = &custom_mem->riccati_K_buffer[0];
+{%- endif %}
+
+{%- if (code_gen_options.sens_forw_p) and (zoro_description.nonlinear_uncertainty_mode == "CONSTANT") %}
+    // Fixed parameter mode: Π_0 = 0, and P_w,0 = P_0 because Π_0 Σ Π_0^T = 0
+    blasfeo_dgese(nx, np, 0.0, &custom_mem->Pi_mat, 0, 0);
+    blasfeo_dgecp(nx, nx, &custom_mem->uncertainty_matrix_buffer[0], 0, 0, &custom_mem->P_w_mat, 0, 0);
 {%- endif %}
 
     /* First Stage */
@@ -1226,11 +1366,81 @@ static void uncertainty_propagate_and_update(ocp_nlp_solver *solver, ocp_nlp_in 
         compute_GWG_stagewise_varying(solver, custom_mem, data, ii);
 {% endif %}
 
-        compute_next_P_matrix(&custom_mem->uncertainty_matrix_buffer[ii],
-                              &custom_mem->uncertainty_matrix_buffer[ii+1],
-                              &custom_mem->A_mat, &custom_mem->B_mat,
-                              K_mat, &custom_mem->GWG_mat,
-                              &custom_mem->AK_mat, &custom_mem->temp_AP_mat, nx, nu);
+{%- if (code_gen_options.sens_forw_p) and zoro_description.nonlinear_uncertainty_mode != "NONE" %}
+
+{%- if zoro_description.nonlinear_uncertainty_mode == "NOISE" %}
+    // NOISE / stepwise nonlinear noise: P_{k+1} = (A-BK)P_k(A-BK)^T + GWG^T + S_p Σ_p S_p^T
+    ocp_nlp_get_at_stage(solver, ii, "S_p", custom_mem->d_S_p);
+    blasfeo_pack_dmat(nx, np, custom_mem->d_S_p, nx, &custom_mem->S_p_mat, 0, 0);
+
+    build_additive_term(&custom_mem->temp_GSp_mat,
+                        &custom_mem->GWG_mat,
+                        &custom_mem->S_p_mat,
+                        &custom_mem->Sigma_p_mat,
+                        &custom_mem->temp_SpSig_mat,
+                        nx, np);
+
+    compute_next_P_matrix(&custom_mem->uncertainty_matrix_buffer[ii],
+                          &custom_mem->uncertainty_matrix_buffer[ii+1],
+                          &custom_mem->A_mat, &custom_mem->B_mat,
+                          K_mat, &custom_mem->temp_GSp_mat,
+                          &custom_mem->AK_mat, &custom_mem->temp_AP_mat, nx, nu);
+
+{%- elif zoro_description.nonlinear_uncertainty_mode == "CONSTANT" %}
+    // Fixed parameter error over horizon:
+    //   P_w,k+1 = (A-BK)P_w,k(A-BK)^T + GWG^T
+    //   Π_{k+1} = (A-BK)Π_k + S_{p,k}
+    //   P_{k+1} = P_w,k+1 + Π_{k+1} Σ_p Π_{k+1}^T
+    ocp_nlp_get_at_stage(solver, ii, "S_p", custom_mem->d_S_p);
+    blasfeo_pack_dmat(nx, np, custom_mem->d_S_p, nx, &custom_mem->S_p_mat, 0, 0);
+
+    compute_next_P_matrix(&custom_mem->P_w_mat,
+                          &custom_mem->uncertainty_matrix_buffer[ii+1],
+                          &custom_mem->A_mat, &custom_mem->B_mat,
+                          K_mat, &custom_mem->GWG_mat,
+                          &custom_mem->AK_mat, &custom_mem->temp_AP_mat, nx, nu);
+
+    // cache P_w,k+1 for the next iteration before adding param term
+    blasfeo_dgecp(nx, nx, &custom_mem->uncertainty_matrix_buffer[ii+1], 0, 0, &custom_mem->P_w_mat, 0, 0);
+
+    update_Pi_matrix(&custom_mem->temp_Pi_mat,
+                     &custom_mem->AK_mat,
+                     &custom_mem->Pi_mat,
+                     &custom_mem->S_p_mat,
+                     nx, np);
+
+    build_param_cov_term_Pi(&custom_mem->temp_GSp_mat,
+                            &custom_mem->temp_Pi_mat,
+                            &custom_mem->Sigma_p_mat,
+                            &custom_mem->temp_SpSig_mat,
+                            nx, np);
+
+    blasfeo_dgead(nx, nx, 1.0, &custom_mem->temp_GSp_mat, 0, 0,
+                  &custom_mem->uncertainty_matrix_buffer[ii+1], 0, 0);
+
+    // Π <- Π_{k+1}
+    blasfeo_dgecp(nx, np, &custom_mem->temp_Pi_mat, 0, 0, &custom_mem->Pi_mat, 0, 0);
+
+{%- else %}
+    // NONE: ignore Σ_p / S_p entirely
+    compute_next_P_matrix(&custom_mem->uncertainty_matrix_buffer[ii],
+                          &custom_mem->uncertainty_matrix_buffer[ii+1],
+                          &custom_mem->A_mat, &custom_mem->B_mat,
+                          K_mat, &custom_mem->GWG_mat,
+                          &custom_mem->AK_mat, &custom_mem->temp_AP_mat, nx, nu);
+{%- endif %}
+
+{%- else %}
+    compute_next_P_matrix(&custom_mem->uncertainty_matrix_buffer[ii],
+                          &custom_mem->uncertainty_matrix_buffer[ii+1],
+                          &custom_mem->A_mat, &custom_mem->B_mat,
+                          K_mat, &custom_mem->GWG_mat,
+                          &custom_mem->AK_mat, &custom_mem->temp_AP_mat, nx, nu);
+{%- endif %}
+
+{%- if zoro_description.feedback_optimization_mode != "CONSTANT_FEEDBACK" %}
+        K_mat = &custom_mem->riccati_K_buffer[ii+1];
+{%- endif %}
 
         // state constraints
 {%- if zoro_description.nlbx_t + zoro_description.nubx_t > 0 %}
@@ -1356,6 +1566,7 @@ static void uncertainty_propagate_and_update(ocp_nlp_solver *solver, ocp_nlp_in 
     blasfeo_pack_dmat(nx, nu, custom_mem->d_B_mat, nx, &custom_mem->B_mat, 0, 0);
 
 {%- if zoro_description.feedback_optimization_mode != "CONSTANT_FEEDBACK" %}
+    // Note: only used to compute next P, will only be multiplied by 0 in compute_gh_beta.
     K_mat = &custom_mem->riccati_K_buffer[N-1];
 {%- endif %}
 
@@ -1364,11 +1575,78 @@ static void uncertainty_propagate_and_update(ocp_nlp_solver *solver, ocp_nlp_in 
 {%- endif %}
 
     // AK_mat = -B*K + A
+{%- if (code_gen_options.sens_forw_p) and zoro_description.nonlinear_uncertainty_mode != "NONE" %}
+
+{%- if zoro_description.nonlinear_uncertainty_mode == "NOISE" %}
+    // NOISE / stepwise nonlinear noise:
+    // P_N = (A-BK) P_{N-1} (A-BK)^T + GWG^T + S_p Σ_p S_p^T
+    ocp_nlp_get_at_stage(solver, N-1, "S_p", custom_mem->d_S_p);
+    blasfeo_pack_dmat(nx, np, custom_mem->d_S_p, nx, &custom_mem->S_p_mat, 0, 0);
+
+
+    build_additive_term(&custom_mem->temp_GSp_mat,
+                        &custom_mem->GWG_mat,
+                        &custom_mem->S_p_mat,
+                        &custom_mem->Sigma_p_mat,
+                        &custom_mem->temp_SpSig_mat,
+                        nx, np);
+
     compute_next_P_matrix(&custom_mem->uncertainty_matrix_buffer[N-1],
-                        &custom_mem->uncertainty_matrix_buffer[N],
-                        &custom_mem->A_mat, &custom_mem->B_mat,
-                        K_mat, &custom_mem->GWG_mat,
-                        &custom_mem->AK_mat, &custom_mem->temp_AP_mat, nx, nu);
+                          &custom_mem->uncertainty_matrix_buffer[N],
+                          &custom_mem->A_mat, &custom_mem->B_mat,
+                          K_mat, &custom_mem->temp_GSp_mat,
+                          &custom_mem->AK_mat, &custom_mem->temp_AP_mat, nx, nu);
+
+{%- elif zoro_description.nonlinear_uncertainty_mode == "CONSTANT" %}
+    // Fixed parameter error over horizon:
+    //   P_w,N = (A-BK)P_w,N-1(A-BK)^T + GWG^T
+    //   Π_N   = (A-BK)Π_{N-1} + S_{p,N-1}
+    //   P_N   = P_w,N + Π_N Σ_p Π_N^T
+    ocp_nlp_get_at_stage(solver, N-1, "S_p", custom_mem->d_S_p);
+    blasfeo_pack_dmat(nx, np, custom_mem->d_S_p, nx, &custom_mem->S_p_mat, 0, 0);
+
+    // Compute P_w,N into uncertainty_matrix_buffer[N] (temporary storage)
+    compute_next_P_matrix(&custom_mem->P_w_mat,
+                          &custom_mem->uncertainty_matrix_buffer[N],
+                          &custom_mem->A_mat, &custom_mem->B_mat,
+                          K_mat, &custom_mem->GWG_mat,
+                          &custom_mem->AK_mat, &custom_mem->temp_AP_mat, nx, nu);
+
+    // Π_N
+    update_Pi_matrix(&custom_mem->temp_Pi_mat,
+                     &custom_mem->AK_mat,
+                     &custom_mem->Pi_mat,
+                     &custom_mem->S_p_mat,
+                     nx, np);
+
+    // Π_N Σ_p Π_N^T
+    build_param_cov_term_Pi(&custom_mem->temp_GSp_mat,
+                            &custom_mem->temp_Pi_mat,
+                            &custom_mem->Sigma_p_mat,
+                            &custom_mem->temp_SpSig_mat,
+                            nx, np);
+
+    // P_N = P_w,N + Π_N Σ_p Π_N^T
+    blasfeo_dgead(nx, nx, 1.0, &custom_mem->temp_GSp_mat, 0, 0,
+                  &custom_mem->uncertainty_matrix_buffer[N], 0, 0);
+
+{%- else %}
+    // NONE: ignore Σ_p / S_p entirely
+    compute_next_P_matrix(&custom_mem->uncertainty_matrix_buffer[N-1],
+                          &custom_mem->uncertainty_matrix_buffer[N],
+                          &custom_mem->A_mat, &custom_mem->B_mat,
+                          K_mat, &custom_mem->GWG_mat,
+                          &custom_mem->AK_mat, &custom_mem->temp_AP_mat, nx, nu);
+{%- endif %}
+
+{%- else %}
+    compute_next_P_matrix(&custom_mem->uncertainty_matrix_buffer[N-1],
+                          &custom_mem->uncertainty_matrix_buffer[N],
+                          &custom_mem->A_mat, &custom_mem->B_mat,
+                          K_mat, &custom_mem->GWG_mat,
+                          &custom_mem->AK_mat, &custom_mem->temp_AP_mat, nx, nu);
+{%- endif %}
+
 
     // state constraints nlbx_e_t
 {%- if zoro_description.nlbx_e_t + zoro_description.nubx_e_t > 0 %}
@@ -1396,7 +1674,7 @@ static void uncertainty_propagate_and_update(ocp_nlp_solver *solver, ocp_nlp_in 
 
 {%- if zoro_description.nlg_e_t + zoro_description.nug_e_t > 0 %}
     // Linear constraints: g
-    compute_gh_beta(K_mat, &custom_mem->Cg_mat,
+    compute_gh_beta(K_mat, &custom_mem->Cg_e_mat,
                     &custom_mem->dummy_Dgh_e_mat, &custom_mem->temp_CaDK_mat,
                     &custom_mem->temp_CaDKmP_mat, &custom_mem->temp_beta_mat,
                     &custom_mem->uncertainty_matrix_buffer[N], ng_e, nx, nu);
@@ -1426,9 +1704,9 @@ static void uncertainty_propagate_and_update(ocp_nlp_solver *solver, ocp_nlp_in 
     // Get C_{k+1} and D_{k+1}
     ocp_nlp_get_at_stage(solver, N, "C", custom_mem->d_Cgh_e_mat);
     // NOTE: the d_Cgh_e_mat is column-major, the first ng_e rows are the Jacobians of the linear constraints
-    blasfeo_pack_dmat(nh_e, nx, custom_mem->d_Cgh_e_mat+ng_e, ng_e+nh_e, &custom_mem->Ch_mat, 0, 0);
+    blasfeo_pack_dmat(nh_e, nx, custom_mem->d_Cgh_e_mat+ng_e, ng_e+nh_e, &custom_mem->Ch_e_mat, 0, 0);
 
-    compute_gh_beta(K_mat, &custom_mem->Ch_mat,
+    compute_gh_beta(K_mat, &custom_mem->Ch_e_mat,
                     &custom_mem->dummy_Dgh_e_mat, &custom_mem->temp_CaDK_mat,
                     &custom_mem->temp_CaDKmP_mat, &custom_mem->temp_beta_mat,
                     &custom_mem->uncertainty_matrix_buffer[N], nh_e, nx, nu);
@@ -1455,15 +1733,15 @@ static void uncertainty_propagate_and_update(ocp_nlp_solver *solver, ocp_nlp_in 
 }
 
 
-int custom_update_function({{ model.name }}_solver_capsule* capsule, double* data, int data_len)
+int custom_update_function({{ name }}_solver_capsule* capsule, double* data, int data_len)
 {
     custom_memory *custom_mem = (custom_memory *) capsule->custom_update_memory;
-    ocp_nlp_config *nlp_config = {{ model.name }}_acados_get_nlp_config(capsule);
-    ocp_nlp_dims *nlp_dims = {{ model.name }}_acados_get_nlp_dims(capsule);
-    ocp_nlp_in *nlp_in = {{ model.name }}_acados_get_nlp_in(capsule);
-    ocp_nlp_out *nlp_out = {{ model.name }}_acados_get_nlp_out(capsule);
-    ocp_nlp_solver *nlp_solver = {{ model.name }}_acados_get_nlp_solver(capsule);
-    void *nlp_opts = {{ model.name }}_acados_get_nlp_opts(capsule);
+    ocp_nlp_config *nlp_config = {{ name }}_acados_get_nlp_config(capsule);
+    ocp_nlp_dims *nlp_dims = {{ name }}_acados_get_nlp_dims(capsule);
+    ocp_nlp_in *nlp_in = {{ name }}_acados_get_nlp_in(capsule);
+    ocp_nlp_out *nlp_out = {{ name }}_acados_get_nlp_out(capsule);
+    ocp_nlp_solver *nlp_solver = {{ name }}_acados_get_nlp_solver(capsule);
+    void *nlp_opts = {{ name }}_acados_get_nlp_opts(capsule);
     ocp_nlp_memory *nlp_mem;
     nlp_config->get(nlp_config, nlp_dims, nlp_solver->mem, "nlp_mem", &nlp_mem);
 
@@ -1471,34 +1749,60 @@ int custom_update_function({{ model.name }}_solver_capsule* capsule, double* dat
     int nx = {{ dims.nx }};
     int nw = {{ zoro_description.nw }};
 
-{%- if zoro_description.output_P_matrices or zoro_description.output_riccati_t or zoro_description.input_W_diag and not zoro_description.input_W_add_diag -%}
-    if (data_len != {{ zoro_description.data_size }})
+    int expected_len = {{ zoro_description.data_size }};
+    int streaming = 0;
+
+    if (expected_len > 0)
     {
-        printf("custom_update_zoro: data_length does not match expected one. Got %d, expected {{ zoro_description.data_size }}\n", data_len);
-        exit(1);
+        if (data == NULL || data_len == 0)
+        {
+            // not streaming -> use build-time matrices
+            streaming = 0;
+        }
+        else if (data_len != expected_len)
+        {
+            printf("[custom_update] ERROR: payload size %d != expected %d\n", data_len, expected_len);
+            return 1;
+        }
+        else
+        {
+            streaming = 1;
+        }
     }
-{%- endif %}
 
 {%- if zoro_description.input_P0_diag or zoro_description.input_P0 %}
-    if (data_len > 0)
+    if (streaming > 0)
     {
         reset_P0_matrix(nlp_dims, &custom_mem->uncertainty_matrix_buffer[0], data);
     }
 {%- endif %}
 
 {%- if zoro_description.input_W_diag %}
-    reset_process_noise_matrix(custom_mem, nlp_dims, &custom_mem->W_mat, data);
+    if (streaming > 0)
+    {
+        reset_process_noise_matrix(custom_mem, nlp_dims, &custom_mem->W_mat, data);
+    }
 {%- endif %}
 
 {%- if zoro_description.input_W_diag and not zoro_description.input_W_add_diag %}
-    // compute GWG with updated W
-    blasfeo_dgemm_nn(nx, nw, nw, 1.0, &custom_mem->unc_jac_G_mat, 0, 0,
-                        &custom_mem->W_mat, 0, 0, 0.0,
-                        &custom_mem->temp_GW_mat, 0, 0, &custom_mem->temp_GW_mat, 0, 0);
-    // GWG_mat = temp_GW_mat * unc_jac_G_mat^T
-    blasfeo_dgemm_nt(nx, nx, nw, 1.0, &custom_mem->temp_GW_mat, 0, 0,
-                        &custom_mem->unc_jac_G_mat, 0, 0, 0.0,
-                        &custom_mem->GWG_mat, 0, 0, &custom_mem->GWG_mat, 0, 0);
+    if (streaming > 0)
+    {
+        // compute GWG with updated W
+        blasfeo_dgemm_nn(nx, nw, nw, 1.0, &custom_mem->unc_jac_G_mat, 0, 0,
+                            &custom_mem->W_mat, 0, 0, 0.0,
+                            &custom_mem->temp_GW_mat, 0, 0, &custom_mem->temp_GW_mat, 0, 0);
+        // GWG_mat = temp_GW_mat * unc_jac_G_mat^T
+        blasfeo_dgemm_nt(nx, nx, nw, 1.0, &custom_mem->temp_GW_mat, 0, 0,
+                            &custom_mem->unc_jac_G_mat, 0, 0, 0.0,
+                            &custom_mem->GWG_mat, 0, 0, &custom_mem->GWG_mat, 0, 0);
+    }
+{%- endif %}
+
+{%- if (code_gen_options.sens_forw_p) and (zoro_description.input_Sigma_p_diag or zoro_description.input_Sigma_p) %}
+    if (streaming > 0)
+    {
+        reset_Sigma_p_matrix(&custom_mem->Sigma_p_mat, &data[custom_mem->offset_Sigma_p]);
+    }
 {%- endif %}
 
 {%- if zoro_description.feedback_optimization_mode != "CONSTANT_FEEDBACK" %}
@@ -1511,30 +1815,126 @@ int custom_update_function({{ model.name }}_solver_capsule* capsule, double* dat
 
 
 {%- if zoro_description.output_P_matrices %}
-    for (int i = 0; i < N+1; ++i)
+    if (streaming > 0)
     {
-        blasfeo_unpack_dmat(nx, nx, &custom_mem->uncertainty_matrix_buffer[i], 0, 0,
-                    &data[custom_mem->offset_P_out + i * nx * nx], nx);
+        for (int i = 0; i < N+1; ++i)
+        {
+            blasfeo_unpack_dmat(nx, nx, &custom_mem->uncertainty_matrix_buffer[i], 0, 0,
+                        &data[custom_mem->offset_P_out + i * nx * nx], nx);
+        }
+        {%- if zoro_description.output_riccati_t %}
+            data[custom_mem->offset_P_out + (N+1) * nx * nx] = time_riccati;
+        {%- endif %}
     }
-    {%- if zoro_description.output_riccati_t %}
-        data[custom_mem->offset_P_out + (N+1) * nx * nx] = time_riccati;
-    {%- endif %}
 {%- else %}
+    if (streaming > 0)
+    {
     {%- if zoro_description.output_riccati_t %}
         data[custom_mem->offset_P_out] = time_riccati;
     {%- endif %}
+    }
 {%- endif %}
 
-    return 1;
+    return 0;
 }
 
 
-int custom_update_terminate_function({{ model.name }}_solver_capsule* capsule)
+int custom_update_terminate_function({{ name }}_solver_capsule* capsule)
 {
     custom_memory *mem = capsule->custom_update_memory;
 
     free(mem->raw_memory);
-    return 1;
+    return 0;
+
+}
+
+/* Flatten all P_k (k = 0..N) from uncertainty_matrix_buffer into P_out.
+ * Layout: [P_0(:); P_1(:); ...; P_N(:)] in column-major blocks of size nx*nx.
+ * P_out_len must be at least (N+1)*nx*nx.
+ */
+int {{ name }}_acados_get_zoRO_Pk_matrices({{ name }}_solver_capsule* capsule, double *P_out, int P_out_len)
+{
+    if (capsule == NULL)
+    {
+        printf("[custom_update:get_P] ERROR: capsule is NULL\n");
+        return 1;
+    }
+
+    custom_memory *custom_mem = (custom_memory *) capsule->custom_update_memory;
+    if (custom_mem == NULL)
+    {
+        printf("[custom_update:get_P] ERROR: custom_update_memory is NULL\n");
+        return 1;
+    }
+
+    ocp_nlp_dims *nlp_dims = {{ name }}_acados_get_nlp_dims(capsule);
+    int N  = nlp_dims->N;
+    int nx = nlp_dims->nx[0];
+    int needed = (N + 1) * nx * nx;
+
+    if (P_out == NULL || P_out_len < needed)
+    {
+        printf("[custom_update:get_P] ERROR: output buffer too small (have %d, need %d)\n",
+               P_out_len, needed);
+        return 1;
+    }
+
+    double *dst = P_out;
+    for (int stage = 0; stage <= N; stage++)
+    {
+        struct blasfeo_dmat *P_stage = &custom_mem->uncertainty_matrix_buffer[stage];
+        blasfeo_unpack_dmat(nx, nx, P_stage, 0, 0, dst, nx);
+        dst += nx * nx;
+    }
+
+    return 0;
+}
+
+/* Flatten all K_k (k = 0..N-1) from riccati_K_buffer into K_out.
+ * Layout: [K_0(:); K_1(:); ...; K_{N-1}(:)] in column-major blocks of size nu*nx.
+ * K_out_len must be at least N*nu*nx.
+ */
+int {{ name }}_acados_get_zoRO_K_matrices({{ name }}_solver_capsule* capsule, double *K_out, int K_out_len)
+{
+    if (capsule == NULL)
+    {
+        printf("[custom_update:get_K] ERROR: capsule is NULL\n");
+        return 1;
+    }
+
+    custom_memory *custom_mem = (custom_memory *) capsule->custom_update_memory;
+    if (custom_mem == NULL)
+    {
+        printf("[custom_update:get_K] ERROR: custom_update_memory is NULL\n");
+        return 1;
+    }
+
+    ocp_nlp_dims *nlp_dims = {{ name }}_acados_get_nlp_dims(capsule);
+    int N  = nlp_dims->N;
+    int nx = nlp_dims->nx[0];
+    int nu = nlp_dims->nu[0];
+    int needed = N * nu * nx;
+
+    if (K_out == NULL || K_out_len < needed)
+    {
+        printf("[custom_update:get_K] ERROR: output buffer too small (have %d, need %d)\n",
+               K_out_len, needed);
+        return 1;
+    }
+
+    double *dst = K_out;
+    for (int stage = 0; stage < N; stage++)
+    {
+{%- if zoro_description.feedback_optimization_mode != "CONSTANT_FEEDBACK" %}
+        struct blasfeo_dmat *K_stage = &custom_mem->riccati_K_buffer[stage];
+{%- else %}
+        struct blasfeo_dmat *K_stage = &custom_mem->K_mat;
+{%- endif %}
+        blasfeo_unpack_dmat(nu, nx, K_stage, 0, 0, dst, nu);
+        dst += nu * nx;
+    }
+
+    return 0;
 }
 
 // useful prints for debugging

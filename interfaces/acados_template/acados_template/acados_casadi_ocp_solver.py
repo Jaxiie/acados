@@ -3,57 +3,51 @@
 #
 # This file is part of acados.
 #
-# The 2-Clause BSD License
-#
-# Redistribution and use in source and binary forms, with or without
-# modification, are permitted provided that the following conditions are met:
-#
-# 1. Redistributions of source code must retain the above copyright notice,
-# this list of conditions and the following disclaimer.
-#
-# 2. Redistributions in binary form must reproduce the above copyright notice,
-# this list of conditions and the following disclaimer in the documentation
-# and/or other materials provided with the distribution.
-#
-# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-# AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-# ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
-# LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-# CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-# SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-# INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-# CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-# ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-# POSSIBILITY OF SUCH DAMAGE.;
-#
-
-import casadi as ca
+# Licensed under the 2-Clause BSD License.
 
 from typing import Union, Optional, List
-
+from deprecated.sphinx import deprecated
+import casadi as ca
 import numpy as np
 
-from .utils import casadi_length
+from .utils import casadi_length, str_to_status_ipopt
 from .acados_ocp import AcadosOcp
 from .acados_ocp_iterate import AcadosOcpIterate, AcadosOcpFlattenedIterate
 from .acados_casadi_ocp import AcadosCasadiOcp
 
 class AcadosCasadiOcpSolver:
 
+    @property
+    def status(self):
+        """
+        Get the status of the last solve.
+
+        :return: status of the solver
+        """
+        return self._status
+
+
+    @property
+    def ocp(self,):
+        """ The OCP description from which the solver was created."""
+        return self.__ocp
+
+
     def __init__(self, ocp: AcadosOcp, solver: str = "ipopt", verbose=True,
                  casadi_solver_opts: Optional[dict] = None,
                  use_acados_hessian: bool = False,
-                 use_single_shooting: bool = False):
+                 use_single_shooting: bool = False,
+                 with_casados: bool = False):
 
         if not isinstance(ocp, AcadosOcp):
             raise TypeError('ocp should be of type AcadosOcp.')
 
-        self.ocp = ocp
+        self.__ocp = ocp
         self.multiple_shooting = not use_single_shooting
         # create casadi NLP formulation
         casadi_nlp_obj = AcadosCasadiOcp(ocp = ocp,
                                          with_hessian = use_acados_hessian,
+                                         with_casados = with_casados,
                                          multiple_shooting= self.multiple_shooting
                                         )
 
@@ -65,6 +59,7 @@ class AcadosCasadiOcpSolver:
         self.p = casadi_nlp_obj.p_nlp_values
         self.index_map = casadi_nlp_obj.index_map
         self.nlp_hess_l_custom = casadi_nlp_obj.nlp_hess_l_custom
+        self.f_discr_fun = casadi_nlp_obj.f_discr_fun
         if use_single_shooting:
             self.x_traj_fun = casadi_nlp_obj._x_traj_fun
 
@@ -80,12 +75,17 @@ class AcadosCasadiOcpSolver:
 
         if use_acados_hessian:
             casadi_solver_opts["cache"] = {"nlp_hess_l": self.nlp_hess_l_custom}
+
         self.casadi_solver = ca.nlpsol("nlp_solver", solver, self.casadi_nlp, casadi_solver_opts)
 
         # create solution and initial guess
         self.lam_x0 = np.zeros(self.casadi_nlp['x'].shape).flatten()
         self.lam_g0 = np.zeros(self.casadi_nlp['g'].shape).flatten()
         self.nlp_sol = None
+        self._jac_g_fun = None
+        self._status = None
+        self._solver_name = solver
+
 
     def solve_for_x0(self, x0_bar):
         """
@@ -94,7 +94,11 @@ class AcadosCasadiOcpSolver:
         self.set(0, 'lbx', x0_bar)
         self.set(0, 'ubx', x0_bar)
 
-        status = self.solve()
+        _ = self.solve()
+
+        self.w0[:] = self.nlp_sol_w.flatten()
+        self.lam_g0[:] = self.nlp_sol_lam_g.flatten()
+        self.lam_x0[:] = self.nlp_sol_lam_w.flatten()
 
         u0 = self.get(0, "u")
         return u0
@@ -127,13 +131,21 @@ class AcadosCasadiOcpSolver:
 
         # statistics
         solver_stats = self.casadi_solver.stats()
-        # timing = solver_stats['t_proc_total']
-        self.status = solver_stats['return_status'] if 'return_status' in solver_stats else solver_stats['success']
-        self.nlp_iter = solver_stats['iter_count'] if 'iter_count' in solver_stats else None
-        self.time_total = solver_stats['t_wall_total'] if 't_wall_total' in solver_stats else None
+        if self._solver_name == "ipopt":
+            self._status = str_to_status_ipopt(solver_stats['return_status'])
+            self.nlp_iter = solver_stats['iter_count']
+            self.time_total = solver_stats['t_wall_total']
+        elif self._solver_name == "fatrop":
+            self._status = solver_stats['return_status']
+            self.nlp_iter = solver_stats['iter_count']
+            self.time_total = solver_stats['t_wall_total']
+        else:
+            self._status = -1
+            print(f"Solver statistics parsing not implemented for solver {self._solver_name}.")
+            self.nlp_iter = solver_stats['iter_count'] if 'iter_count' in solver_stats else None
+            self.time_total = solver_stats['t_wall_total'] if 't_wall_total' in solver_stats else None
+
         self.solver_stats = solver_stats
-        # nlp_res = ca.norm_inf(sol['g']).full()[0][0]
-        # cost_val = ca.norm_inf(sol['f']).full()[0][0]
         return self.status
 
     def get_dim_flat(self, field: str):
@@ -157,12 +169,22 @@ class AcadosCasadiOcpSolver:
         [ lbu lbx lg lh lphi ubu ubx ug uh uphi; \n
         lsbu lsbx lsg lsh lsphi usbu usbx usg ush usphi]
 
+        In CasADi,
+        dual variables for soft box boundary constraints on x, u and general constraints are contained in lam_g,
+        dual variables for boundary on slack variables are contained in the lam_w similar to desicion variables \n
+        In Acados,
+        lbu, lbx ... are dual variables for hard or soft box constraints,
+        lbg, lbh ... are dual variables for hard + soft constraints,
+        while lsbu, lsbx ... are dual variables for boundary on slack variables. \n
+
+        .. note:: regarding CasADi/Acados lambda convention: \n
+        lambda in CasADi = lambda_upper - lambda_lower in Acados \n
+
         """
         if not isinstance(stage, int):
             raise TypeError('stage should be integer.')
         if self.nlp_sol is None:
             raise ValueError('No solution available. Please call solve() first.')
-        dims = self.ocp.dims
         if field == 'x' and self.multiple_shooting:
             return self.nlp_sol_w[self.index_map['x_in_w'][stage]].flatten()
         elif field == 'x' and not self.multiple_shooting:
@@ -176,50 +198,11 @@ class AcadosCasadiOcpSolver:
         elif field == 'p':
             return self.p[self.index_map['p_in_p_nlp'][stage]].flatten()
         elif field == 'sl':
-            return self.nlp_sol_w[self.index_map['sl_in_w'][stage]].flatten()
+            return self.nlp_sol_w[self.index_map['sl_h_in_w'][stage]].flatten()
         elif field == 'su':
-            return self.nlp_sol_w[self.index_map['su_in_w'][stage]].flatten()
+            return self.nlp_sol_w[self.index_map['su_h_in_w'][stage]].flatten()
         elif field == 'lam':
-            if stage == 0:
-                bx_lam = self.nlp_sol_lam_w[self.index_map['lam_bx_in_lam_w'][stage]] if self.multiple_shooting else []
-                bu_lam = self.nlp_sol_lam_w[self.index_map['lam_bu_in_lam_w'][stage]]
-                g_lam = self.nlp_sol_lam_g[self.index_map['lam_gnl_in_lam_g'][stage]]
-            elif stage < dims.N:
-                bx_lam = self.nlp_sol_lam_w[self.index_map['lam_bx_in_lam_w'][stage]] if self.multiple_shooting else []
-                bu_lam = self.nlp_sol_lam_w[self.index_map['lam_bu_in_lam_w'][stage]]
-                g_lam = self.nlp_sol_lam_g[self.index_map['lam_gnl_in_lam_g'][stage]]
-            elif stage == dims.N:
-                bx_lam = self.nlp_sol_lam_w[self.index_map['lam_bx_in_lam_w'][stage]] if self.multiple_shooting else []
-                bu_lam = np.empty((0, 1))
-                g_lam = self.nlp_sol_lam_g[self.index_map['lam_gnl_in_lam_g'][stage]]
-
-            lbx_lam = np.maximum(0, -bx_lam) if self.multiple_shooting else np.empty((0, 1))
-            ubx_lam = np.maximum(0, bx_lam) if self.multiple_shooting else np.empty((0, 1))
-            lbu_lam = np.maximum(0, -bu_lam)
-            ubu_lam = np.maximum(0, bu_lam)
-            if any([dims.ns_0, dims.ns, dims.ns_e]):
-                lw_soft_lam = self.nlp_sol_lam_w[self.index_map['sl_in_w'][stage]]
-                uw_soft_lam = self.nlp_sol_lam_w[self.index_map['su_in_w'][stage]]
-                lg_soft_lam = self.nlp_sol_lam_g[self.index_map['lam_sl_in_lam_g'][stage]]
-                ug_soft_lam = self.nlp_sol_lam_g[self.index_map['lam_su_in_lam_g'][stage]]
-                if self.index_map['lam_su_in_lam_g'][stage]:
-                    g_indices = np.array(self.index_map['lam_gnl_in_lam_g'][stage]+\
-                                        self.index_map['lam_sl_in_lam_g'][stage])
-                    sorted_indices = np.argsort(g_indices)
-                    g_lam_lower = np.concatenate((np.maximum(0, -g_lam), -lg_soft_lam))
-                    lbg_lam = g_lam_lower[sorted_indices]
-                    g_lam_upper = np.concatenate((np.maximum(0, g_lam), ug_soft_lam))
-                    ubg_lam = g_lam_upper[sorted_indices]
-                else:
-                    lbg_lam = np.abs(lg_soft_lam)
-                    ubg_lam = np.abs(ug_soft_lam)
-                lam_soft = np.concatenate((-lw_soft_lam, -uw_soft_lam))
-            else:
-                lbg_lam = np.maximum(0, -g_lam)
-                ubg_lam = np.maximum(0, g_lam)
-                lam_soft = np.empty((0, 1))
-            lam = np.concatenate((lbu_lam, lbx_lam, lbg_lam, ubu_lam, ubx_lam, ubg_lam, lam_soft))
-            return lam.flatten()
+            return self._get_lam(stage)
         elif field in ['z']:
             return np.empty((0,))  # Only empty is supported for now. TODO: extend.
         else:
@@ -304,7 +287,7 @@ class AcadosCasadiOcpSolver:
     def load_iterate(self, filename:str, verbose: bool = True):
         raise NotImplementedError()
 
-    def store_iterate_to_obj(self) -> AcadosOcpIterate:
+    def get_iterate(self) -> AcadosOcpIterate:
         """
         Returns the current iterate of the OCP solver as an AcadosOcpIterate.
         """
@@ -315,23 +298,12 @@ class AcadosCasadiOcpSolver:
                 if n < self.ocp.dims.N or not (field in ["u", "pi", "z"]):
                     traj.append(self.get(n, field))
 
-            d[f"{field}_traj"] = traj
+            d[f"{field}"] = traj
 
         return AcadosOcpIterate(**d)
 
-    def load_iterate_from_obj(self, iterate: AcadosOcpIterate) -> None:
-        """
-        Loads the provided iterate into the OCP solver.
-        Note: The iterate object does not contain the the parameters.
-        """
-        for key, traj in iterate.__dict__.items():
-            field = key.replace('_traj', '')
 
-            for n, val in enumerate(traj):
-                if field in ['x', 'u', 'pi', 'lam', 'sl', 'su']:
-                    self.set(n, field, val)
-
-    def store_iterate_to_flat_obj(self) -> AcadosOcpFlattenedIterate:
+    def get_flat_iterate(self) -> AcadosOcpFlattenedIterate:
         """
         Returns the current iterate of the OCP solver as an AcadosOcpFlattenedIterate.
         """
@@ -343,17 +315,26 @@ class AcadosCasadiOcpSolver:
                                          su = self.get_flat("su"),
                                          z = self.get_flat("z"))
 
-    def load_iterate_from_flat_obj(self, iterate: AcadosOcpFlattenedIterate) -> None:
+
+    def set_iterate(self, iterate: Union[AcadosOcpIterate, AcadosOcpFlattenedIterate]) -> None:
         """
         Loads the provided iterate into the OCP solver.
-        Note: The iterate object does not contain the the parameters.
+        Note: The iterate object does not contain the parameters.
         """
-        self.set_flat("x", iterate.x)
-        self.set_flat("u", iterate.u)
-        self.set_flat("pi", iterate.pi)
-        self.set_flat("lam", iterate.lam)
-        self.set_flat("sl", iterate.sl)
-        self.set_flat("su", iterate.su)
+
+        is_flattened_iterate = isinstance(iterate, AcadosOcpFlattenedIterate)
+
+        for key, traj in iterate.__dict__.items():
+            field = key.replace('_traj', '')
+
+            # NOTE: z is currently not supported
+            if field in ['x', 'u', 'pi', 'lam', 'sl', 'su']:
+                if is_flattened_iterate:
+                    self.set_flat(field, getattr(iterate, field))
+                else:
+                    for n, val in enumerate(traj):
+                        self.set(n, field, val)
+
 
     def get_stats(self, field_: str) -> Union[int, float, np.ndarray]:
 
@@ -375,8 +356,6 @@ class AcadosCasadiOcpSolver:
         :param field: string in ['x', 'u', 'pi', 'lam', 'p', 'sl', 'su']
         :value_:
         """
-        dims = self.ocp.dims
-
         if field == 'x' and self.multiple_shooting:
             self.w0[self.index_map['x_in_w'][stage]] = value_.flatten()
         elif field == 'x' and not self.multiple_shooting:
@@ -390,70 +369,35 @@ class AcadosCasadiOcpSolver:
         elif field == 'p':
             self.p[self.index_map['p_in_p_nlp'][stage]] = value_.flatten()
         elif field == 'sl':
-            self.w0[self.index_map['sl_in_w'][stage]] = value_.flatten()
+            self.w0[self.index_map['sl_h_in_w'][stage]] = value_.flatten()
         elif field == 'su':
-            self.w0[self.index_map['su_in_w'][stage]] = value_.flatten()
+            self.w0[self.index_map['su_h_in_w'][stage]] = value_.flatten()
         elif field == 'lam':
-            if stage == 0:
-                nbx = dims.nbx_0 if self.multiple_shooting else 0
-                nbu = dims.nbu
-                n_ghphi = dims.ng + dims.nh_0 + dims.nphi_0
-                ns = dims.ns_0
-            elif stage < dims.N:
-                nbx = dims.nbx if self.multiple_shooting else 0
-                nbu = dims.nbu
-                n_ghphi = dims.ng + dims.nh + dims.nphi
-                ns = dims.ns
-            elif stage == dims.N:
-                nbx = dims.nbx_e if self.multiple_shooting else 0
-                nbu = 0
-                n_ghphi = dims.ng_e + dims.nh_e + dims.nphi_e
-                ns = dims.ns_e
-
-            offset_u = (nbx+nbu+n_ghphi)
-            lbu_lam = value_[:nbu]
-            lbx_lam = value_[nbu:nbu+nbx]
-            lg_lam = value_[nbu+nbx:nbu+nbx+n_ghphi]
-            ubu_lam = value_[offset_u:offset_u+nbu]
-            ubx_lam = value_[offset_u+nbu:offset_u+nbu+nbx]
-            ug_lam = value_[offset_u+nbu+nbx:offset_u+nbu+nbx+n_ghphi]
-            offset_soft = 2*offset_u
-            soft_lam = value_[offset_soft:offset_soft + 2 * ns]
-
-            g_indices = np.array(self.index_map['lam_gnl_in_lam_g'][stage]+\
-                                self.index_map['lam_sl_in_lam_g'][stage])
-            sorted = np.sort(g_indices)
-            gnl_indices = [i for i, x in enumerate(sorted) if x in self.index_map['lam_gnl_in_lam_g'][stage]]
-            sl_indices = [i for i, x in enumerate(sorted) if x in self.index_map['lam_sl_in_lam_g'][stage]]
-            lg_lam_hard = lg_lam[gnl_indices]
-            lg_lam_soft = lg_lam[sl_indices]
-            ug_lam_hard = ug_lam[gnl_indices]
-            ug_lam_soft = ug_lam[sl_indices]
-
-            if stage != dims.N:
-                if self.multiple_shooting:
-                    self.lam_x0[self.index_map['lam_bx_in_lam_w'][stage]+self.index_map['lam_bu_in_lam_w'][stage]] = np.concatenate((ubx_lam-lbx_lam, ubu_lam-lbu_lam))
-                else:
-                    self.lam_x0[self.index_map['lam_bu_in_lam_w'][stage]] = ubu_lam-lbu_lam
-                self.lam_g0[self.index_map['lam_gnl_in_lam_g'][stage]] =  ug_lam_hard-lg_lam_hard
-                self.lam_g0[self.index_map['lam_sl_in_lam_g'][stage]] = -lg_lam_soft
-                self.lam_g0[self.index_map['lam_su_in_lam_g'][stage]] = ug_lam_soft
-                self.lam_x0[self.index_map['sl_in_w'][stage]+self.index_map['su_in_w'][stage]] = -soft_lam
-            else:
-                if self.multiple_shooting:
-                    self.lam_x0[self.index_map['lam_bx_in_lam_w'][stage]] = ubx_lam-lbx_lam
-                self.lam_g0[self.index_map['lam_gnl_in_lam_g'][stage]] = ug_lam_hard-lg_lam_hard
-                self.lam_g0[self.index_map['lam_sl_in_lam_g'][stage]] = -lg_lam_soft
-                self.lam_g0[self.index_map['lam_su_in_lam_g'][stage]] = ug_lam_soft
-                self.lam_x0[self.index_map['sl_in_w'][stage]+self.index_map['su_in_w'][stage]] = -soft_lam
+            self._set_lam(stage, value_)
         elif field == 'lbx':
             self.bounds['lbx'][self.index_map['lam_bx_in_lam_w'][stage]] = value_.flatten()
         elif field == 'ubx':
             self.bounds['ubx'][self.index_map['lam_bx_in_lam_w'][stage]] = value_.flatten()
+        elif field == 'lbu':
+            self.bounds['lbx'][self.index_map['lam_bu_in_lam_w'][stage]] = value_.flatten()
+        elif field == 'ubu':
+            self.bounds['ubx'][self.index_map['lam_bu_in_lam_w'][stage]] = value_.flatten()
         elif field == 'yref':
             self.p[self.index_map['yref_in_p_nlp'][stage]] = value_.flatten()
         else:
             raise NotImplementedError(f"Field '{field}' is not yet implemented in set().")
+
+
+    def set_p_global_and_precompute_dependencies(self, value_: np.ndarray):
+        """
+        Sets values of p_global.
+        NOTE: No precomputation is performed, but the function name is kept for compatibility with the `AcadosOcpSolver`.
+        """
+
+        self.p[self.index_map['p_global_in_p_nlp']] = value_.flatten()
+
+        return 0
+
 
     def set_params_sparse(self, stage_: int, idx_values_: np.ndarray, param_values_: np.ndarray):
         if not isinstance(stage_, int):
@@ -462,14 +406,79 @@ class AcadosCasadiOcpSolver:
         self.p[index] = param_values_.flatten()
 
     def cost_get(self, stage_: int, field_: str) -> np.ndarray:
-        raise NotImplementedError()
+        cost_dict = self.acados_casadi_ocp._get_cost_node(stage_)
+        if field_ == 'yref':
+            return self.p[self.index_map['yref_in_p_nlp'][stage_]].flatten()
+        elif field_ == 'W':
+            return cost_dict['W_mat']
+        elif field_ == 'Zl':
+            return cost_dict['Zl']
+        elif field_ == 'Zu':
+            return cost_dict['Zu']
+        elif field_ == 'zl':
+            return cost_dict['zl']
+        elif field_ == 'zu':
+            return cost_dict['zu']
+        else:
+            raise NotImplementedError(f"Field '{field_}' is not yet implemented in cost_get().")
 
     def cost_set(self, stage_: int, field_: str, value_):
-        raise NotImplementedError()
+        if field_ == 'yref':
+            self.p[self.index_map['yref_in_p_nlp'][stage_]] = value_.flatten()
+        else:
+            raise NotImplementedError(f"Field '{field_}' is not yet implemented in cost_set().")
 
-    def get_constraints_value(self, stage: int):
+    def constraints_get(self, stage_: int, field_: str) -> np.ndarray:
+        if field_ == 'lbx':
+            return self.bounds['lbx'][self.index_map['lam_bx_in_lam_w'][stage_]]
+        elif field_ == 'ubx':
+            return self.bounds['ubx'][self.index_map['lam_bx_in_lam_w'][stage_]]
+        elif field_ == 'lbu':
+            return self.bounds['lbx'][self.index_map['lam_bu_in_lam_w'][stage_]]
+        elif field_ == 'ubu':
+            return self.bounds['ubx'][self.index_map['lam_bu_in_lam_w'][stage_]]
+        elif field_ == 'lg':
+            return self.bounds['lbg'][self.index_map['lam_g_in_lam_g'][stage_]]
+        elif field_ == 'ug':
+            return self.bounds['ubg'][self.index_map['lam_g_in_lam_g'][stage_]]
+        elif field_ == 'lh':
+            return self.bounds['lbg'][self.index_map['lam_h_in_lam_g'][stage_]]
+        elif field_ == 'uh':
+            return self.bounds['ubg'][self.index_map['lam_h_in_lam_g'][stage_]]
+        elif field_ == 'lphi':
+            return self.bounds['lbg'][self.index_map['lam_phi_in_lam_g'][stage_]]
+        elif field_ == 'uphi':
+            return self.bounds['ubg'][self.index_map['lam_phi_in_lam_g'][stage_]]
+        else:
+            raise NotImplementedError(f"Field '{field_}' is not yet implemented in constraints_get().")
+
+    def constraints_set(self, stage: int, field: str, value_: np.ndarray):
+        if field == 'lbx':
+            self.bounds['lbx'][self.index_map['lam_bx_in_lam_w'][stage]] = value_.flatten()
+        elif field == 'ubx':
+            self.bounds['ubx'][self.index_map['lam_bx_in_lam_w'][stage]] = value_.flatten()
+        elif field == 'lbu':
+            self.bounds['lbx'][self.index_map['lam_bu_in_lam_w'][stage]] = value_.flatten()
+        elif field == 'ubu':
+            self.bounds['ubx'][self.index_map['lam_bu_in_lam_w'][stage]] = value_.flatten()
+        elif field == 'lg':
+            self.bounds['lbg'][self.index_map['lam_g_in_lam_g'][stage]] = value_.flatten()
+        elif field == 'ug':
+            self.bounds['ubg'][self.index_map['lam_g_in_lam_g'][stage]] = value_.flatten()
+        elif field == 'lh':
+            self.bounds['lbg'][self.index_map['lam_h_in_lam_g'][stage]] = value_.flatten()
+        elif field == 'uh':
+            self.bounds['ubg'][self.index_map['lam_h_in_lam_g'][stage]] = value_.flatten()
+        elif field == 'lphi':
+            self.bounds['lbg'][self.index_map['lam_phi_in_lam_g'][stage]] = value_.flatten()
+        elif field == 'uphi':
+            self.bounds['ubg'][self.index_map['lam_phi_in_lam_g'][stage]] = value_.flatten()
+        else:
+            raise NotImplementedError(f"Field '{field}' is not yet implemented in constraints_set().")
+
+    def _constraints_value_get(self, stage: int):
         """
-        Get the constraints values and lambda for a given stage.
+        Get the values and lambda for a given stage constraint.
         """
         if not isinstance(stage, int):
             raise TypeError('stage should be integer.')
@@ -486,6 +495,15 @@ class AcadosCasadiOcpSolver:
                                             self.nlp_sol_lam_w[self.index_map['lam_bu_in_lam_w'][stage]],
                                             self.nlp_sol_lam_g[self.index_map['pi_in_lam_g'][stage]],
                                             self.nlp_sol_lam_g[self.index_map['lam_gnl_in_lam_g'][stage]])).flatten()
+        elif stage == self.ocp.dims.N:
+            constraints_value = np.concatenate((self.nlp_sol_w[self.index_map['lam_bx_in_lam_w'][stage]],
+                                                self.nlp_sol_g[self.index_map['lam_gnl_in_lam_g'][stage]])).flatten()
+            lambda_values = np.concatenate((self.nlp_sol_lam_w[self.index_map['lam_bx_in_lam_w'][stage]],
+                                            self.nlp_sol_lam_g[self.index_map['lam_gnl_in_lam_g'][stage]])).flatten()
+        return  constraints_value, lambda_values
+
+    def _get_constraints_bounds(self, stage: int):
+        if stage < self.ocp.dims.N:
             lb = ca.vertcat(self.bounds['lbx'][self.index_map['lam_bx_in_lam_w'][stage]],
                             self.bounds['lbx'][self.index_map['lam_bu_in_lam_w'][stage]],
                             self.bounds['lbg'][self.index_map['pi_in_lam_g'][stage]],
@@ -495,184 +513,157 @@ class AcadosCasadiOcpSolver:
                             self.bounds['ubg'][self.index_map['pi_in_lam_g'][stage]],
                             self.bounds['ubg'][self.index_map['lam_gnl_in_lam_g'][stage]]).full().flatten()
         elif stage == self.ocp.dims.N:
-            constraints_value = np.concatenate((self.nlp_sol_w[self.index_map['lam_bx_in_lam_w'][stage]],
-                                                self.nlp_sol_g[self.index_map['lam_gnl_in_lam_g'][stage]])).flatten()
-            lambda_values = np.concatenate((self.nlp_sol_lam_w[self.index_map['lam_bx_in_lam_w'][stage]],
-                                            self.nlp_sol_lam_g[self.index_map['lam_gnl_in_lam_g'][stage]])).flatten()
             lb = ca.vertcat(self.bounds['lbx'][self.index_map['lam_bx_in_lam_w'][stage]],
                             self.bounds['lbg'][self.index_map['lam_gnl_in_lam_g'][stage]]).full().flatten()
             ub = ca.vertcat(self.bounds['ubx'][self.index_map['lam_bx_in_lam_w'][stage]],
                             self.bounds['ubg'][self.index_map['lam_gnl_in_lam_g'][stage]]).full().flatten()
-        return  constraints_value, lambda_values, lb, ub
+        return lb, ub
 
-    def get_constraints_indices(self, stage: int):
-        """
-        Get the indices of the constraints for a given stage.
-        This function distinguishes between inequality and equality constraints
-        returns indices of
-        (inequality, equality for decision variables, equality for dynamic and gnl, lower active inequality, upper active inequality).
-        """
-        constraints_value, _, lb, ub = self.get_constraints_value(stage)
-        tol = self.ocp.solver_options.nlp_solver_tol_ineq
-        # distinguish between equality and inequality constraints
-        if stage == 0:
-            nbx = self.ocp.dims.nbx_0
-            nbu = self.ocp.dims.nbu
-        elif stage < self.ocp.dims.N:
-            nbx = self.ocp.dims.nbx
-            nbu = self.ocp.dims.nbu
-        elif stage == self.ocp.dims.N:
-            nbx = self.ocp.dims.nbx_e
-            nbu = 0
-
-        ineq_indices = []
-        eq_indices_bounds = []
-        eq_indices_ca_g = []
-
-        for i in range(len(lb)):
-            if lb[i] != ub[i]:
-                ineq_indices.append(i)
-            else:
-                #distinguish between equality in decision variables and in constraints
-                if i in range(nbx + nbu):
-                    eq_indices_bounds.append(i)
-                else:
-                    eq_indices_ca_g.append(i)
-        # get the inequality violations
-        violations_ineq_lb = constraints_value[ineq_indices] - lb[ineq_indices]
-        violations_ineq_ub = ub[ineq_indices] - constraints_value[ineq_indices]
-        # any negative value in violations means infeasible constraint, raise an error
-        if np.any(violations_ineq_lb < -tol) or np.any(violations_ineq_ub < -tol):
-            raise ValueError('Constraints are violated. Please check the solution.')
-        # get active inequality indices from inequality constraints
-        active_ineq_lb_indices = np.take(ineq_indices, np.where(violations_ineq_lb < tol)[0])
-        active_ineq_ub_indices = np.take(ineq_indices, np.where(violations_ineq_ub < tol)[0])
-        return ineq_indices, eq_indices_bounds, eq_indices_ca_g, active_ineq_lb_indices, active_ineq_ub_indices
-
-    def satisfies_strict_complementarity_stage_wise(self, stage: int, tol: float) -> bool:
-        """
-        Check if the solution satisfies strict complementarity conditions for a given stage.
-        This checks that the Lagrange multipliers for active inequality constraints are strictly positive.
-        Not tested yet.
-        """
-        tol = self.ocp.solver_options.nlp_solver_tol_ineq
+    def satisfies_strict_complementarity_stage_wise(self, stage: int, tol: Optional[float] = None) -> bool:
+        if tol is None:
+            tol = np.sqrt(self.ocp.solver_options.nlp_solver_tol_comp)
         if self.nlp_sol is None:
             raise ValueError('No solution available. Please call solve() first.')
 
-        _, lambda_value, _, _ = self.get_constraints_value(stage)
-        _, _, _, active_ineq_lb_indices, active_ineq_ub_indices = self.get_constraints_indices(stage)
+        constraints_value, lambda_value = self._constraints_value_get(stage)
+        lb, ub = self._get_constraints_bounds(stage)
+        ineq = lb != ub
 
-        for i in active_ineq_lb_indices:
-            lam = np.maximum(0, -lambda_value[i])
-            if lam < tol:
-                return False
-        for i in active_ineq_ub_indices:
-            lam = np.maximum(0, lambda_value[i])
-            if lam < tol:
-                return False
-        return True
+        slack_lb = constraints_value[ineq] - lb[ineq]
+        slack_ub = ub[ineq] - constraints_value[ineq]
+        lam_lb = np.maximum(0, -lambda_value[ineq])
+        lam_ub = np.maximum(0, lambda_value[ineq])
+        return bool(np.all(np.maximum(slack_lb, lam_lb) >= tol) and np.all(np.maximum(slack_ub, lam_ub) >= tol))
 
-    def satisfies_strict_complementarity_stages(self, tol: float) -> List[bool]:
+    def satisfies_strict_complementarity_stages(self, tol: Optional[float] = None) -> List[bool]:
         """
-        Check if the solution satisfies strict complementarity conditions for all stages.
-        Not tested yet.
+        Check if the solution satisfies strict complementarity conditions for each stages.
         """
-        tol = self.ocp.solver_options.nlp_solver_tol_ineq
         dims = self.ocp.dims
         complementarity = []
         for stage in range(dims.N + 1):
             complementarity.append(self.satisfies_strict_complementarity_stage_wise(stage, tol))
         return complementarity
 
-    def satisfies_strict_complementarity(self) -> bool:
+    def satisfies_strict_complementarity(self, tol: Optional[float] = None) -> bool:
         """
         Check if the solution satisfies strict complementarity conditions for all stages.
-        Not tested yet.
         """
-        stage_wise_complementarity = self.satisfies_strict_complementarity_stages(self.ocp.solver_options.nlp_solver_tol_ineq)
-        if all(stage_wise_complementarity):
-            return True
-        else:
-            return False
+        return all(self.satisfies_strict_complementarity_stage_wise(stage, tol) for stage in range(self.ocp.dims.N + 1))
 
-    def satisfies_LICQ_stage_wise(self, stage) -> bool:
+    def satisfies_LICQ(self, tol: Optional[float] = None) -> bool:
         """
-        Check if the solution satisfies the Linear Independence Constraint Qualification (LICQ) for a given stage.
+        Check if the solution satisfies the Linear Independence Constraint Qualification (LICQ)
         """
         if self.nlp_sol is None:
             raise ValueError('No solution available. Please call solve() first.')
+        if tol is None:
+            tol = self.ocp.solver_options.nlp_solver_tol_ineq
 
-        _, eq_indices_bounds, eq_indices_ca_g, active_ineq_lb_indices, active_ineq_ub_indices = self.get_constraints_indices(stage)
+        if self._jac_g_fun is None:
+            w, p, g = self.casadi_nlp['x'], self.casadi_nlp['p'], self.casadi_nlp['g']
+            self._jac_g_fun = ca.Function('jac_g', [w, p], [ca.jacobian(g, w)])
 
-        w, w_value, constraints_expr_stage, eq_indices = self._get_w_and_constraints_for_LICQ(stage, eq_indices_bounds, eq_indices_ca_g)
+        w_value = self.nlp_sol_w.flatten()
+        g_value = self.nlp_sol_g.flatten()
+        lbw, ubw = self.bounds['lbx'].full().flatten(), self.bounds['ubx'].full().flatten()
+        lbg, ubg = self.bounds['lbg'].full().flatten(), self.bounds['ubg'].full().flatten()
+        active_w = (w_value - lbw < tol) | (ubw - w_value < tol)
+        active_g = np.flatnonzero((g_value - lbg < tol) | (ubg - g_value < tol))
 
-        eq_constraints = constraints_expr_stage[eq_indices] if len(eq_indices) != 0 else ca.vertcat()
-        active_ineq_lb_constraints = constraints_expr_stage[active_ineq_lb_indices] if len(active_ineq_lb_indices) != 0 else ca.vertcat()
-        active_ineq_ub_constraints = constraints_expr_stage[active_ineq_ub_indices] if len(active_ineq_ub_indices) != 0 else ca.vertcat()
-        constraint_matrix = ca.vertcat(eq_constraints,
-                                       -active_ineq_lb_constraints,
-                                       active_ineq_ub_constraints)
-        constraint_jac_expr = ca.Function('constraint_jac', [w], [ca.jacobian(constraint_matrix, w)])
-        constraint_jac_value = constraint_jac_expr(w_value).full()
-
-        # Check if the Jacobian of the constraints is full rank
-        rank = np.linalg.matrix_rank(constraint_jac_value) if constraint_jac_value.any() else 0
-        if rank == constraint_jac_value.shape[0]:
+        if len(active_g) == 0:
             return True
-        else:
+
+        free_w = np.flatnonzero(~active_w)
+        if len(active_g) > len(free_w):
             return False
 
-    def satisfies_LICQ_stages(self) -> List[bool]:
-        """
-        Check if the solution satisfies the Linear Independence Constraint Qualification (LICQ) for all stages.
-        return a list of booleans, each indicating whether LICQ is satisfied for the corresponding stage.
-        """
+        jac_g = self._jac_g_fun(self.nlp_sol_w, self.p)
+        active_jac = jac_g[active_g.tolist(), free_w.tolist()].full()
+        return bool(np.linalg.matrix_rank(active_jac) == len(active_g))
+
+    def _get_lam(self, stage: int):
         dims = self.ocp.dims
-        stage_wise_LICQ = []
-        for stage in range(dims.N + 1):
-            stage_wise_LICQ.append(self.satisfies_LICQ_stage_wise(stage))
-        return stage_wise_LICQ
-
-    def satisfies_LICQ(self) -> bool:
-        """
-        Check if the solution satisfies the Linear Independence Constraint Qualification (LICQ) for all stages.
-        return True if LICQ is satisfied for all stages, otherwise False.
-        """
-        stage_wise_LICQ = self.satisfies_LICQ_stages()
-        if all(stage_wise_LICQ):
-            return True
+        # lambda for bounds on x
+        bx_lam = self.nlp_sol_lam_w[self.index_map['lam_bx_in_lam_w'][stage]] if self.multiple_shooting else []
+        lbx_lam = np.maximum(0, -bx_lam) if self.multiple_shooting else np.empty((0, 1))
+        ubx_lam = np.maximum(0, bx_lam) if self.multiple_shooting else np.empty((0, 1))
+        # lambda for bounds on u
+        bu_lam = self.nlp_sol_lam_w[self.index_map['lam_bu_in_lam_w'][stage]] if stage < dims.N else np.empty((0, 1))
+        lbu_lam = np.maximum(0, -bu_lam)
+        ubu_lam = np.maximum(0, bu_lam)
+        # lambda for slack variables on h
+        sl_h_lam = self.nlp_sol_lam_w[self.index_map['lam_sl_h_in_lam_w'][stage]]
+        su_h_lam = self.nlp_sol_lam_w[self.index_map['lam_su_h_in_lam_w'][stage]]
+        # lambda for constraints
+        g_lam = self.nlp_sol_lam_g[self.index_map['lam_gnl_in_lam_g'][stage]]
+        if self.index_map['lam_gnl_su_in_lam_g'][stage]:
+            lg_soft_lam = self.nlp_sol_lam_g[self.index_map['lam_gnl_sl_in_lam_g'][stage]]
+            ug_soft_lam = self.nlp_sol_lam_g[self.index_map['lam_gnl_su_in_lam_g'][stage]]
+            g_indices = np.array(self.index_map['lam_gnl_in_lam_g'][stage]+\
+                                self.index_map['lam_gnl_sl_in_lam_g'][stage])
+            # get the right order, so lambda for g can be concatenated sequentially
+            sorted_indices = np.argsort(g_indices)
+            g_lam_lower = np.concatenate((np.maximum(0, -g_lam), -lg_soft_lam))
+            lbg_lam = g_lam_lower[sorted_indices]
+            g_lam_upper = np.concatenate((np.maximum(0, g_lam), ug_soft_lam))
+            ubg_lam = g_lam_upper[sorted_indices]
         else:
-            return False
+            lbg_lam = np.maximum(0, -g_lam)
+            ubg_lam = np.maximum(0, g_lam)
+        lam = np.concatenate((lbu_lam, lbx_lam, lbg_lam,
+                              ubu_lam, ubx_lam, ubg_lam,
+                              -sl_h_lam, -su_h_lam))
+        return lam.flatten()
 
-    def _get_w_and_constraints_for_LICQ(self, stage: int, eq_indices_bounds, eq_indices_ca_g):
-        """
-        Helper function to get the w vector and constraints expression for a given stage.
-        This is used to compute the Jacobian of the constraints for checking LICQ.
-        """
+    def _set_lam(self, stage: int, value_: np.ndarray):
+        dims = self.ocp.dims
         if stage == 0:
-            w = ca.vertcat(self.casadi_nlp['x'][self.index_map['x_in_w'][stage]],
-                           self.casadi_nlp['x'][self.index_map['u_in_w'][stage]])
-            w_value = np.concatenate((self.nlp_sol_w[self.index_map['x_in_w'][stage]],
-                                      self.nlp_sol_w[self.index_map['u_in_w'][stage]])).flatten()
-            constraints_expr_stage = ca.vertcat(self.casadi_nlp['x'][self.index_map['lam_bx_in_lam_w'][stage]],
-                                                self.casadi_nlp['x'][self.index_map['lam_bu_in_lam_w'][stage]],
-                                                self.casadi_nlp['g'][self.index_map['pi_in_lam_g'][stage]],
-                                                self.casadi_nlp['g'][self.index_map['lam_gnl_in_lam_g'][stage]])
-            eq_indices = eq_indices_ca_g
-        elif stage < self.ocp.dims.N:
-            w = ca.vertcat(self.casadi_nlp['x'][self.index_map['x_in_w'][stage]],
-                        self.casadi_nlp['x'][self.index_map['u_in_w'][stage]])
-            w_value = np.concatenate((self.nlp_sol_w[self.index_map['x_in_w'][stage]],
-                                    self.nlp_sol_w[self.index_map['u_in_w'][stage]])).flatten()
-            constraints_expr_stage = ca.vertcat(self.casadi_nlp['x'][self.index_map['lam_bx_in_lam_w'][stage]],
-                                                self.casadi_nlp['x'][self.index_map['lam_bu_in_lam_w'][stage]],
-                                                self.casadi_nlp['g'][self.index_map['pi_in_lam_g'][stage]],
-                                                self.casadi_nlp['g'][self.index_map['lam_gnl_in_lam_g'][stage]])
-            eq_indices = eq_indices_bounds + eq_indices_ca_g
-        elif stage == self.ocp.dims.N:
-            w = self.casadi_nlp['x'][self.index_map['x_in_w'][stage]]
-            w_value = self.nlp_sol_w[self.index_map['x_in_w'][stage]].flatten()
-            constraints_expr_stage = ca.vertcat(self.casadi_nlp['x'][self.index_map['lam_bx_in_lam_w'][stage]],
-                                                self.casadi_nlp['g'][self.index_map['lam_gnl_in_lam_g'][stage]])
-            eq_indices = eq_indices_bounds + eq_indices_ca_g
-        return w, w_value, constraints_expr_stage, eq_indices
+            nbx = dims.nbx_0 if self.multiple_shooting else 0
+            nbu = dims.nbu
+            n_ghphi = dims.ng + dims.nh_0 + dims.nphi_0
+            ns = dims.ns_0
+        elif stage < dims.N:
+            nbx = dims.nbx if self.multiple_shooting else 0
+            nbu = dims.nbu
+            n_ghphi = dims.ng + dims.nh + dims.nphi
+            ns = dims.ns
+        elif stage == dims.N:
+            nbx = dims.nbx_e if self.multiple_shooting else 0
+            nbu = 0
+            n_ghphi = dims.ng_e + dims.nh_e + dims.nphi_e
+            ns = dims.ns_e
+
+        offset_u = (nbx+nbu+n_ghphi)
+        lbu_lam = value_[:nbu]
+        lbx_lam = value_[nbu:nbu+nbx]
+        lg_lam = value_[nbu+nbx:nbu+nbx+n_ghphi]
+        ubu_lam = value_[offset_u:offset_u+nbu]
+        ubx_lam = value_[offset_u+nbu:offset_u+nbu+nbx]
+        ug_lam = value_[offset_u+nbu+nbx:offset_u+nbu+nbx+n_ghphi]
+        offset_soft_u = 2*offset_u
+        # only slacks for h are considered. TODO: to extend
+        lsg_lam = value_[offset_soft_u:offset_soft_u+ns]
+        usg_lam = value_[offset_soft_u+ns:offset_soft_u+2*ns]
+
+        g_indices = np.array(self.index_map['lam_gnl_in_lam_g'][stage]+\
+                            self.index_map['lam_gnl_sl_in_lam_g'][stage])
+        # get the right order to cooperate with sequentially concatenated lambda for g
+        sorted_indices = np.argsort(g_indices)
+        inverted_indices = np.argsort(sorted_indices)
+        gnl_indices = inverted_indices[:len(self.index_map['lam_gnl_in_lam_g'][stage])]
+        gnl_sl_indices = inverted_indices[len(self.index_map['lam_gnl_in_lam_g'][stage]):]
+        lg_lam_hard = lg_lam[gnl_indices]
+        lg_lam_soft = lg_lam[gnl_sl_indices]
+        ug_lam_hard = ug_lam[gnl_indices]
+        ug_lam_soft = ug_lam[gnl_sl_indices]
+
+        if self.multiple_shooting:
+            self.lam_x0[self.index_map['lam_bx_in_lam_w'][stage]] = ubx_lam-lbx_lam
+        if stage < dims.N:
+            self.lam_x0[self.index_map['lam_bu_in_lam_w'][stage]] = ubu_lam-lbu_lam
+        self.lam_g0[self.index_map['lam_gnl_in_lam_g'][stage]] =  ug_lam_hard-lg_lam_hard
+        self.lam_g0[self.index_map['lam_gnl_sl_in_lam_g'][stage]] = -lg_lam_soft
+        self.lam_g0[self.index_map['lam_gnl_su_in_lam_g'][stage]] = ug_lam_soft
+        self.lam_x0[self.index_map['lam_sl_h_in_lam_w'][stage]] = -lsg_lam
+        self.lam_x0[self.index_map['lam_su_h_in_lam_w'][stage]] = -usg_lam

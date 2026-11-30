@@ -3,30 +3,7 @@
 #
 # This file is part of acados.
 #
-# The 2-Clause BSD License
-#
-# Redistribution and use in source and binary forms, with or without
-# modification, are permitted provided that the following conditions are met:
-#
-# 1. Redistributions of source code must retain the above copyright notice,
-# this list of conditions and the following disclaimer.
-#
-# 2. Redistributions in binary form must reproduce the above copyright notice,
-# this list of conditions and the following disclaimer in the documentation
-# and/or other materials provided with the distribution.
-#
-# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-# AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-# ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
-# LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-# CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-# SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-# INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-# CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-# ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-# POSSIBILITY OF SUCH DAMAGE.;
-#
+# Licensed under the 2-Clause BSD License.
 
 from furuta_common import setup_ocp_solver
 from utils import plot_furuta_pendulum
@@ -82,10 +59,10 @@ def test_solver(
 ):
     solver.options_set("anderson_activation_threshold", anderson_activation_threshold)
 
-    solver.load_iterate_from_flat_obj(initial_guess)
+    solver.set_iterate(initial_guess)
     status = solver.solve()
     solver.print_statistics()
-    solution = solver.store_iterate_to_flat_obj()
+    solution = solver.get_flat_iterate()
 
     res_all = solver.get_stats("res_all")
     kkt_norms = np.linalg.norm(res_all, axis=1)
@@ -121,8 +98,8 @@ def main(
 
     solver = create_solver(variant, tol, with_abs_cost)
 
-    t_grid = solver.acados_ocp.solver_options.shooting_nodes
-    initial_guess = solver.store_iterate_to_flat_obj()
+    t_grid = solver.ocp.solver_options.shooting_nodes
+    initial_guess = solver.get_flat_iterate()
 
     for anderson_activation_threshold in anderson_settings:
 
@@ -248,7 +225,7 @@ def main_aa_paper_plots(
 
     solver = create_solver(variant, tol, with_abs_cost)
 
-    initial_guess = solver.store_iterate_to_flat_obj()
+    initial_guess = solver.get_flat_iterate()
 
     for anderson_activation_threshold in anderson_settings:
 

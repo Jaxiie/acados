@@ -3,29 +3,7 @@
  *
  * This file is part of acados.
  *
- * The 2-Clause BSD License
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions are met:
- *
- * 1. Redistributions of source code must retain the above copyright notice,
- * this list of conditions and the following disclaimer.
- *
- * 2. Redistributions in binary form must reproduce the above copyright notice,
- * this list of conditions and the following disclaimer in the documentation
- * and/or other materials provided with the distribution.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
- * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
- * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
- * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
- * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
- * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
- * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
- * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
- * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
- * POSSIBILITY OF SUCH DAMAGE.;
+ * Licensed under the 2-Clause BSD License.
  */
 
 
@@ -123,6 +101,7 @@ void ocp_qp_hpipm_opts_initialize_default(void *config_, void *dims_, void *opts
 
     ocp_qp_hpipm_opts_overwrite_mode_opts(opts);
     opts->print_level = 0;
+    opts->m_relax = 0.0;
 
     return;
 }
@@ -154,6 +133,11 @@ void ocp_qp_hpipm_opts_set(void *config_, void *opts_, const char *field, void *
             d_ocp_qp_ipm_arg_set_default(SPEED_ABS, opts->hpipm_opts);
         else if (!strcmp(mode, "ROBUST"))
             d_ocp_qp_ipm_arg_set_default(ROBUST, opts->hpipm_opts);
+        else
+        {
+            printf("ocp_qp_hpipm_opts_set: got non-supported mode %s\n", mode);
+            exit(1);
+        }
 
         ocp_qp_hpipm_opts_overwrite_mode_opts(opts);
 
@@ -162,6 +146,11 @@ void ocp_qp_hpipm_opts_set(void *config_, void *opts_, const char *field, void *
     {
         int* print_level = (int *) value;
         opts->print_level = *print_level;
+    }
+    else if (!strcmp(field, "tau_min"))
+    {
+        double *m_relax = (double *) value;
+        opts->m_relax = *m_relax;
     }
     else
     {
@@ -258,6 +247,16 @@ void ocp_qp_hpipm_memory_get(void *config_, void *mem_, const char *field, void*
         int *tmp_ptr = value;
         *tmp_ptr = mem->status;
     }
+    else if (!strcmp(field, "stat"))
+    {
+        double **tmp_ptr = value;
+        d_ocp_qp_ipm_get_stat(mem->hpipm_workspace, tmp_ptr);
+    }
+    else if (!strcmp(field, "stat_m"))
+    {
+        int *tmp_ptr = value;
+        d_ocp_qp_ipm_get_stat_m(mem->hpipm_workspace, tmp_ptr);
+    }
     else if (!strcmp(field, "tau_iter"))
     {
         double *tmp_ptr = value;
@@ -271,6 +270,34 @@ void ocp_qp_hpipm_memory_get(void *config_, void *mem_, const char *field, void*
 
     return;
 
+}
+
+
+static int ocp_qp_hpipm_get_nlp_stat_n(void *config_, void *dims_, void *opts_)
+{
+    return 2;
+}
+
+
+static void ocp_qp_hpipm_get_nlp_stats(void *config_, void *dims_, void *opts_, void *mem_, double *stats)
+{
+    ocp_qp_hpipm_memory *mem = mem_;
+    double *hpipm_stats;
+    int hpipm_stat_n;
+
+    stats[0] = 0.0;
+    stats[1] = 0.0;
+    d_ocp_qp_ipm_get_stat(mem->hpipm_workspace, &hpipm_stats);
+    d_ocp_qp_ipm_get_stat_m(mem->hpipm_workspace, &hpipm_stat_n);
+
+    if (hpipm_stat_n <= 15)
+        return;
+
+    for (int iter = 1; iter <= mem->iter; iter++)
+    {
+        stats[0] += hpipm_stats[hpipm_stat_n*iter + 13];
+        stats[1] += hpipm_stats[hpipm_stat_n*iter + 15];
+    }
 }
 
 
@@ -304,7 +331,6 @@ int ocp_qp_hpipm(void *config_, void *qp_in_, void *qp_out_, void *opts_, void *
     ocp_qp_hpipm_memory *mem = mem_;
 
     // zero primal solution
-    // TODO add a check if warm start of first SQP iteration is implemented !!!!!!
     int ii;
     int N = qp_in->dim->N;
     int *nx = qp_in->dim->nx;
@@ -313,6 +339,12 @@ int ocp_qp_hpipm(void *config_, void *qp_in_, void *qp_out_, void *opts_, void *
     for(ii=0; ii<=N; ii++)
     {
         blasfeo_dvecse(nu[ii]+nx[ii]+2*ns[ii], 0.0, qp_out->ux+ii, 0);
+    }
+
+    if (opts->m_relax)
+    {
+        d_ocp_qp_set_m_all(&opts->m_relax, qp_in);
+        // d_ocp_qp_ipm_arg_set("tau_min", &opts->m_relax, opts->hpipm_opts);
     }
 
     // solve ipm
@@ -342,7 +374,7 @@ int ocp_qp_hpipm(void *config_, void *qp_in_, void *qp_out_, void *opts_, void *
     {
         double *stat; d_ocp_qp_ipm_get_stat(mem->hpipm_workspace, &stat);
         int stat_m; d_ocp_qp_ipm_get_stat_m(mem->hpipm_workspace, &stat_m);
-        printf("\nalpha_aff\tmu_aff\t\tsigma\t\talpha_prim\talpha_dual\tmu\t\tres_stat\tres_eq\t\tres_ineq\tres_comp\tobj\t\tlq fact\t\titref pred\titref corr\tlin res stat\tlin res eq\tlin res ineq\tlin res comp\n");
+        printf("\nalpha_prim_aff\talpha_dual_aff\tmu_aff\t\tsigma\t\talpha_prim\talpha_dual\tmu\t\tres_stat\tres_eq\t\tres_ineq\tres_comp\tdual gap\tobj\t\tlq fact\t\titref pred\titref corr\tlin res stat\tlin res eq\tlin res ineq\tlin res comp\tsingular\n");
         d_print_exp_tran_mat(stat_m, mem->iter+1, stat, stat_m);
     }
 #endif
@@ -509,6 +541,8 @@ void ocp_qp_hpipm_config_initialize_default(void *config_)
     config->eval_forw_sens = &ocp_qp_hpipm_eval_forw_sens;
     config->eval_adj_sens = &ocp_qp_hpipm_eval_adj_sens;
     config->terminate = &ocp_qp_hpipm_terminate;
+    config->get_nlp_stat_n = &ocp_qp_hpipm_get_nlp_stat_n;
+    config->get_nlp_stats = &ocp_qp_hpipm_get_nlp_stats;
 
     return;
 }

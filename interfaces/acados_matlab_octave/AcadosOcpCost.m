@@ -3,29 +3,7 @@
 %
 % This file is part of acados.
 %
-% The 2-Clause BSD License
-%
-% Redistribution and use in source and binary forms, with or without
-% modification, are permitted provided that the following conditions are met:
-%
-% 1. Redistributions of source code must retain the above copyright notice,
-% this list of conditions and the following disclaimer.
-%
-% 2. Redistributions in binary form must reproduce the above copyright notice,
-% this list of conditions and the following disclaimer in the documentation
-% and/or other materials provided with the distribution.
-%
-% THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-% AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-% IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-% ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
-% LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-% CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-% SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-% INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-% CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-% ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-% POSSIBILITY OF SUCH DAMAGE.;
+% Licensed under the 2-Clause BSD License.
 
 %
 
@@ -34,7 +12,7 @@ classdef AcadosOcpCost < handle
     properties
         % Lagrange term, initial
         cost_type_0   % cost type
-        W_0           % weight matrix
+        W_0           % weight matrix, needs to be positive definite or diagonal and positive semidefinite
         Vx_0          % x matrix coefficient
         Vu_0          % u matrix coefficient
         Vz_0          % z matrix coefficient
@@ -50,7 +28,7 @@ classdef AcadosOcpCost < handle
 
         % Lagrange term, intermediate
         cost_type   % cost type
-        W           % weight matrix
+        W           % weight matrix, needs to be positive definite or diagonal and positive semidefinite
         Vx          % x matrix coefficient
         Vu          % u matrix coefficient
         Vz          % z matrix coefficient
@@ -65,7 +43,7 @@ classdef AcadosOcpCost < handle
 
         % Mayer term
         cost_type_e % cost type
-        W_e         % weight matrix
+        W_e         % weight matrix, needs to be positive definite or diagonal and positive semidefinite
         Vx_e        % x matrix coefficient
         yref_e      % reference
         Zl_e        % Hessian wrt lower slack
@@ -120,7 +98,7 @@ classdef AcadosOcpCost < handle
             obj.cost_function_ext_cost_e = [];
         end
 
-        function s = struct(self)
+        function s = to_struct(self)
             if exist('properties')
                 publicProperties = eval('properties(self)');
             else
@@ -133,10 +111,37 @@ classdef AcadosOcpCost < handle
         end
 
         function out = convert_to_struct_for_json_dump(self)
-            out = self.struct();
-            vector_properties = {'yref_0', 'Zl_0', 'Zu_0', 'zl_0', 'zu_0', 'yref', 'Zl', 'Zu', 'zl', 'zu', 'yref_e', 'Zl_e', 'Zu_e', 'zl_e', 'zu_e'};
-            matrix_properties = {'W_0', 'Vx_0', 'Vu_0', 'Vz_0', 'W', 'Vx', 'Vu', 'Vz', 'W_e', 'Vx_e'};
+            out = self.to_struct();
+            vector_properties = self.get_vector_property_names();
+            matrix_properties = self.get_matrix_property_names();
             out = prepare_struct_for_json_dump(out, vector_properties, matrix_properties);
+        end
+        function vector_properties = get_vector_property_names(self)
+            vector_properties = {'yref_0', 'Zl_0', 'Zu_0', 'zl_0', 'zu_0', 'yref', 'Zl', 'Zu', 'zl', 'zu', 'yref_e', 'Zl_e', 'Zu_e', 'zl_e', 'zu_e'};
+        end
+        function matrix_properties = get_matrix_property_names(self)
+            matrix_properties = {'W_0', 'Vx_0', 'Vu_0', 'Vz_0', 'W', 'Vx', 'Vu', 'Vz', 'W_e', 'Vx_e'};
+        end
+    end
+    methods (Static)
+        function obj = from_struct(s)
+            % Create AcadosOcpCost from a struct (e.g. decoded from JSON).
+            obj = AcadosOcpCost();
+            fields = fieldnames(s);
+            vector_properties = obj.get_vector_property_names();
+            matrix_properties = obj.get_matrix_property_names();
+            s = postprocess_struct_from_json_dump(s, vector_properties, matrix_properties);
+
+            for i = 1:length(fields)
+                f = fields{i};
+                % direct assignment for simple fields
+                try
+                    obj.(f) = s.(f);
+                catch
+                    % ignore unknown fields
+                    warning(['Could not assign field ' f ' in AcadosOcpCost.from_struct']);
+                end
+            end
         end
     end
 end

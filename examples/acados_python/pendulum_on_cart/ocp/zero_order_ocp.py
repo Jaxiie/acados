@@ -3,30 +3,7 @@
 #
 # This file is part of acados.
 #
-# The 2-Clause BSD License
-#
-# Redistribution and use in source and binary forms, with or without
-# modification, are permitted provided that the following conditions are met:
-#
-# 1. Redistributions of source code must retain the above copyright notice,
-# this list of conditions and the following disclaimer.
-#
-# 2. Redistributions in binary form must reproduce the above copyright notice,
-# this list of conditions and the following disclaimer in the documentation
-# and/or other materials provided with the distribution.
-#
-# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-# AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-# ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
-# LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-# CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-# SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-# INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-# CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-# ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-# POSSIBILITY OF SUCH DAMAGE.;
-#
+# Licensed under the 2-Clause BSD License.
 
 import sys
 import casadi as ca
@@ -124,9 +101,9 @@ def create_ocp_solver(zero_order=False, anderson_activation_threshold=0.0) -> Ac
 
     # set prediction horizon
     ocp.solver_options.tf = Tf
-    ocp.solver_options.nlp_solver_type = 'SQP'  # SQP_RTI
+    ocp.solver_options.nlp_solver_type = 'SQP'
 
-    ocp_solver = AcadosOcpSolver(ocp)
+    ocp_solver = AcadosOcpSolver(ocp, verbose=False)
     return ocp_solver
 
 def main(save_figures=False):
@@ -152,7 +129,7 @@ def main(save_figures=False):
             raise Exception(f'acados returned status {status}.')
 
         # get solution
-        sol = ocp_solver.store_iterate_to_obj()
+        sol = ocp_solver.get_iterate()
         solutions.append(sol)
 
         res_all = ocp_solver.get_stats("res_all")
@@ -161,7 +138,7 @@ def main(save_figures=False):
 
         del ocp_solver
 
-    idx_plot_traj = slice(0, 2)
+    idx_plot_traj = [0, 1]
     if save_figures:
         traj_fig_filename = f'pendulum_zero_order_trajectories.pdf'
         conv_fig_filename = f'pendulum_zero_order_convergence.pdf'
@@ -169,14 +146,14 @@ def main(save_figures=False):
         traj_fig_filename = None
         conv_fig_filename = None
     plot_trajectories(
-        x_traj_list=[np.array(sol.x_traj) for sol in solutions[idx_plot_traj]],
-        u_traj_list=[np.array(sol.u_traj) for sol in solutions[idx_plot_traj]],
+        x_traj_list=[np.array(solutions[i].x) for i in idx_plot_traj],
+        u_traj_list=[np.array(solutions[i].u) for i in idx_plot_traj],
         linestyle_list=['-', '--', ':', '-.'],
-        labels_list=labels[idx_plot_traj],
+        labels_list=[labels[i] for i in idx_plot_traj],
         idxpx=[1],
         x_labels=ocp.model.x_labels,
         u_labels=ocp.model.u_labels,
-        time_traj_list=[ocp.solver_options.shooting_nodes for _ in solutions[idx_plot_traj]],
+        time_traj_list=[ocp.solver_options.shooting_nodes for _ in idx_plot_traj],
         idxbu=ocp.constraints.idxbu,
         lbu=ocp.constraints.lbu,
         ubu=ocp.constraints.ubu,
@@ -189,11 +166,11 @@ def main(save_figures=False):
         fig_filename=traj_fig_filename,
     )
 
-    idx_plot_conv = slice(0, 4, 2)
+    idx_plot_conv = [0, 2]
 
     plot_convergence(
-        kkt_norm_list[idx_plot_conv],
-        labels[idx_plot_conv],
+        [kkt_norm_list[i] for i in idx_plot_conv],
+        [labels[i] for i in idx_plot_conv],
         show_plot=False,
         figsize=(2.8, 3.5),
         fig_filename=conv_fig_filename,

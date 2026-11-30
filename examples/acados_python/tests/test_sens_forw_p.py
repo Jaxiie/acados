@@ -3,30 +3,7 @@
 #
 # This file is part of acados.
 #
-# The 2-Clause BSD License
-#
-# Redistribution and use in source and binary forms, with or without
-# modification, are permitted provided that the following conditions are met:
-#
-# 1. Redistributions of source code must retain the above copyright notice,
-# this list of conditions and the following disclaimer.
-#
-# 2. Redistributions in binary form must reproduce the above copyright notice,
-# this list of conditions and the following disclaimer in the documentation
-# and/or other materials provided with the distribution.
-#
-# THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-# AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-# IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-# ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
-# LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-# CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-# SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-# INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-# CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-# ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
-# POSSIBILITY OF SUCH DAMAGE.;
-#
+# Licensed under the 2-Clause BSD License.
 
 import numpy as np
 from acados_template import AcadosSim, AcadosSimSolver, AcadosModel
@@ -83,6 +60,7 @@ def export_pendulum_model_with_M_param() -> AcadosModel:
 def main():
     # Setup
     model = export_pendulum_model_with_M_param()
+    model_name_base = model.name
 
     T_s = 0.1
     nx = model.x.size()[0]
@@ -93,77 +71,65 @@ def main():
     u0 = np.array([0.0])
     p0 = np.array([1.0])
 
-    # Simulation config
-    sim = AcadosSim()
-    sim.model = model
-    sim.solver_options.T = T_s
-    sim.solver_options.num_stages = 3
-    sim.solver_options.integrator_type = 'ERK'
-    sim.solver_options.collocation_type = 'GAUSS_RADAU_IIA'
+    for integrator_type in ['IRK','ERK']:
+        print(f"\n--- Testing Integrator: {integrator_type} ---")
 
-    # Enable sensitivities
-    sim.solver_options.sens_forw = True
-    sim.solver_options.sens_forw_p = True
+        # Simulation config
+        sim = AcadosSim()
+        sim.model = model
+        sim.model.name = f"{model_name_base}_{integrator_type}"
+        sim.solver_options.T = T_s
+        sim.solver_options.num_stages = 3
+        sim.solver_options.integrator_type = integrator_type
+        sim.solver_options.collocation_type = 'GAUSS_RADAU_IIA'
 
-    sim.parameter_values = np.array([1.0])
+        # Enable sensitivities
+        sim.solver_options.sens_forw = True
+        sim.code_gen_options.sens_forw_p = True
 
-    # Initialize solver
-    acados_integrator = AcadosSimSolver(sim)
+        sim.parameter_values = np.array([1.0])
 
-    # Solve nominal
-    acados_integrator.set('x', x0)
-    acados_integrator.set('u', u0)
-    acados_integrator.set('p', p0)
+        # Initialize solver
+        acados_integrator = AcadosSimSolver(sim)
 
-    if acados_integrator.solve() != 0:
-        raise Exception('acados returned error status.')
-
-    S_p_solver = acados_integrator.get('S_p')
-
-    # Finite Differences Verification
-    FD_epsilon = 1e-6
-    S_p_fd = np.zeros((nx, np_param))
-
-    for jj in range(np_param):
-        p_pert = p0.copy()
-        p_pert[jj] += FD_epsilon
-
+        # Solve nominal
         acados_integrator.set('x', x0)
         acados_integrator.set('u', u0)
-        acados_integrator.set('p', p_pert)
+        acados_integrator.set('p', p0)
 
+        if acados_integrator.solve() != 0:
+            raise Exception('acados returned error status.')
+
+        S_p_solver = acados_integrator.get('S_p')
+
+        # Finite Differences Verification
+        FD_epsilon = 1e-6
+        S_p_fd = np.zeros((nx, np_param))
+
+        # Re-compute nominal x for FD check
+        acados_integrator.set('x', x0)
+        acados_integrator.set('u', u0)
+        acados_integrator.set('p', p0)
         acados_integrator.solve()
-        xn_tmp = acados_integrator.get('x')
+        xn_nom = acados_integrator.get('x')
 
-        xn_nom = S_p_solver  # Not used in FD, just placeholder
-        # Re-solve nominal for diff (optional if we stored xn_nom earlier,
-        # but cleaner to just use the solver loop logic if strictly FD)
-        # To strictly compute FD, we need xn_nom.
+        # Compute FD
+        for jj in range(np_param):
+            p_pert = p0.copy()
+            p_pert[jj] += FD_epsilon
+            acados_integrator.set('p', p_pert)
+            acados_integrator.solve()
+            xn_pert = acados_integrator.get('x')
+            S_p_fd[:, jj] = (xn_pert - xn_nom) / FD_epsilon
 
-    # Re-compute nominal x for FD check
-    acados_integrator.set('x', x0)
-    acados_integrator.set('u', u0)
-    acados_integrator.set('p', p0)
-    acados_integrator.solve()
-    xn_nom = acados_integrator.get('x')
+        # Validation
+        error_abs_Sp = np.max(np.abs(S_p_fd - S_p_solver))
+        print(f"Max Error S_p (FD vs Analytic) for {integrator_type}: {error_abs_Sp:.2e}")
 
-    # Compute FD
-    for jj in range(np_param):
-        p_pert = p0.copy()
-        p_pert[jj] += FD_epsilon
-        acados_integrator.set('p', p_pert)
-        acados_integrator.solve()
-        xn_pert = acados_integrator.get('x')
-        S_p_fd[:, jj] = (xn_pert - xn_nom) / FD_epsilon
+        if error_abs_Sp > 1e-6:
+            raise Exception(f"Failure: parameter sensitivity error too large for {integrator_type}.")
 
-    # Validation
-    error_abs_Sp = np.max(np.abs(S_p_fd - S_p_solver))
-    print(f"Max Error S_p (FD vs Analytic): {error_abs_Sp:.2e}")
-
-    if error_abs_Sp > 1e-6:
-        raise Exception("Failure: parameter sensitivity error too large.")
-
-    print("Success: sens_forw_p matches finite differences.")
+    print("\nSuccess: sens_forw_p matches finite differences for both ERK and IRK.")
 
 if __name__ == "__main__":
     main()

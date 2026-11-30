@@ -3,29 +3,7 @@
  *
  * This file is part of acados.
  *
- * The 2-Clause BSD License
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions are met:
- *
- * 1. Redistributions of source code must retain the above copyright notice,
- * this list of conditions and the following disclaimer.
- *
- * 2. Redistributions in binary form must reproduce the above copyright notice,
- * this list of conditions and the following disclaimer in the documentation
- * and/or other materials provided with the distribution.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
- * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
- * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
- * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
- * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
- * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
- * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
- * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
- * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
- * POSSIBILITY OF SUCH DAMAGE.;
+ * Licensed under the 2-Clause BSD License.
  */
 
 // system
@@ -97,25 +75,10 @@ void mexFunction(int nlhs, mxArray *plhs[], int nrhs, const mxArray *prhs[])
             sprintf(buffer, "\nocp_get: invalid stage index, got %d\n", stage);
             mexErrMsgTxt(buffer);
         }
-        else if (stage == N && strcmp(field, "x") &&
-                               strcmp(field, "lam") &&
-                               strcmp(field, "p") &&
-                               strcmp(field, "sens_x") &&
-                               strcmp(field, "sl") &&
-                               strcmp(field, "su") &&
-                               strcmp(field, "qp_Q") &&
-                               strcmp(field, "qp_q") &&
-                               strcmp(field, "qp_C") &&
-                               strcmp(field, "qp_lg") &&
-                               strcmp(field, "qp_ug") &&
-                               strcmp(field, "qp_lbx") &&
-                               strcmp(field, "qp_ubx") &&
-                               strcmp(field, "qp_zl") &&
-                               strcmp(field, "qp_zu") &&
-                               strcmp(field, "qp_Zl") &&
-                               strcmp(field, "qpscaling_obj") &&
-                               strcmp(field, "qpscaling_constr") &&
-                               strcmp(field, "qp_Zu"))
+        else if (stage == N && (!strcmp(field, "qp_A")
+                || !strcmp(field, "qp_B")
+                || !strcmp(field, "qp_b"))
+            )
         {
             sprintf(buffer, "\nocp_get: invalid stage index, got stage = %d = N, field = %s, field not available at final shooting node\n", stage, field);
             mexErrMsgTxt(buffer);
@@ -449,12 +412,12 @@ void mexFunction(int nlhs, mxArray *plhs[], int nrhs, const mxArray *prhs[])
             double *pi = mxGetPr( plhs[0] );
             for (ii=0; ii<N; ii++)
             {
+                npi = ocp_nlp_dims_get_from_attr(config, dims, out, ii, "pi");
                 if (npi0 != npi)
                 {
                     sprintf(buffer, "\nocp_get: cannot get multiple %s values at once due to varying dimension", field);
                     mexErrMsgTxt(buffer);
                 }
-                npi = ocp_nlp_dims_get_from_attr(config, dims, out, ii, "pi");
                 ocp_nlp_out_get(config, dims, sens_out, ii, "pi", pi+ii*npi);
             }
         }
@@ -587,6 +550,12 @@ void mexFunction(int nlhs, mxArray *plhs[], int nrhs, const mxArray *prhs[])
         ocp_nlp_get(solver, "qp_iter", &qp_iter);
         *mat_ptr = (double) qp_iter;
     }
+    else if (!strcmp(field, "hpipm_lq_sum") || !strcmp(field, "hpipm_itref_c_sum"))
+    {
+        plhs[0] = mxCreateNumericMatrix(1, 1, mxDOUBLE_CLASS, mxREAL);
+        double *mat_ptr = mxGetPr(plhs[0]);
+        ocp_nlp_get(solver, field, mat_ptr);
+    }
     else if (!strcmp(field, "stat"))
     {
         int nlp_iter;
@@ -655,6 +624,8 @@ void mexFunction(int nlhs, mxArray *plhs[], int nrhs, const mxArray *prhs[])
 #if defined(ACADOS_WITH_DAQP)
         if (plan->ocp_qp_solver_plan.qp_solver==FULL_CONDENSING_DAQP)
             solver_type=2;
+        if (plan->ocp_qp_solver_plan.qp_solver==PARTIAL_CONDENSING_DAQP)
+            solver_type=1;
 #endif
 #if defined(ACADOS_WITH_CLARABEL)
         if (plan->ocp_qp_solver_plan.qp_solver==PARTIAL_CONDENSING_CLARABEL)
@@ -703,7 +674,19 @@ void mexFunction(int nlhs, mxArray *plhs[], int nrhs, const mxArray *prhs[])
              !strcmp(field, "qp_D") || !strcmp(field, "qp_lg") || !strcmp(field, "qp_ug") ||
              !strcmp(field, "qp_lbx") || !strcmp(field, "qp_ubx") || !strcmp(field, "qp_lbu") ||
              !strcmp(field, "qp_ubu") || !strcmp(field, "qp_zl") || !strcmp(field, "qp_zu") ||
-             !strcmp(field, "qp_Zl") || !strcmp(field, "qp_Zu"))
+             !strcmp(field, "qp_Zl") || !strcmp(field, "qp_Zu") ||
+             !strcmp(field, "qp_lls") ||
+             !strcmp(field, "qp_lus") ||
+             !strcmp(field, "qp_lg_mask") ||
+             !strcmp(field, "qp_ug_mask") ||
+             !strcmp(field, "qp_lbx_mask") ||
+             !strcmp(field, "qp_ubx_mask") ||
+             !strcmp(field, "qp_lbu_mask") ||
+             !strcmp(field, "qp_ubu_mask") ||
+             !strcmp(field, "qp_lls_mask") ||
+             !strcmp(field, "qp_lus_mask") ||
+             !strcmp(field, "qp_idxb") || !strcmp(field, "qp_idxe") || !strcmp(field, "qp_idxs_rev")
+            )
     {
         int out_dims[2];
         if (nrhs==2)
@@ -734,7 +717,14 @@ void mexFunction(int nlhs, mxArray *plhs[], int nrhs, const mxArray *prhs[])
         else if (nrhs==3)
         {
             ocp_nlp_qp_dims_get_from_attr(config, dims, out, stage, &field[3], out_dims);
-            plhs[0] = mxCreateNumericMatrix(out_dims[0], out_dims[1], mxDOUBLE_CLASS, mxREAL);
+            if (!strcmp(field, "qp_idxb") || !strcmp(field, "qp_idxe") || !strcmp(field, "qp_idxs_rev"))
+            {
+                plhs[0] = mxCreateNumericMatrix(out_dims[0], out_dims[1], mxINT32_CLASS, mxREAL);
+            }
+            else
+            {
+                plhs[0] = mxCreateNumericMatrix(out_dims[0], out_dims[1], mxDOUBLE_CLASS, mxREAL);
+            }
             double *mat_ptr = mxGetPr( plhs[0] );
             ocp_nlp_get_at_stage(solver, stage, &field[3], mat_ptr);
         }
@@ -742,7 +732,7 @@ void mexFunction(int nlhs, mxArray *plhs[], int nrhs, const mxArray *prhs[])
     else
     {
         MEX_FIELD_NOT_SUPPORTED_SUGGEST(fun_name, field,
-             "x, u, z, pi, lam, sl, su, t, sens_x, sens_u, sens_pi, S_p, status, sqp_iter, nlp_iter, time_tot, time_lin, time_reg, time_qp_sol, stat, qp_solver_cond_H, qp_A, qp_B, qp_Q, qp_R, qp_S, qp_b, qp_q, qp_r");
+               "x, u, z, pi, lam, sl, su, t, sens_x, sens_u, sens_pi, S_p, status, sqp_iter, nlp_iter, time_tot, time_lin, time_reg, time_qp_sol, hpipm_lq_sum, hpipm_itref_c_sum, stat, qp_solver_cond_H, qp_A, qp_B, qp_Q, qp_R, qp_S, qp_b, qp_q, qp_r");
     }
 
     return;

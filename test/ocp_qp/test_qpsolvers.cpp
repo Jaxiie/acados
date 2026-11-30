@@ -3,29 +3,7 @@
  *
  * This file is part of acados.
  *
- * The 2-Clause BSD License
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions are met:
- *
- * 1. Redistributions of source code must retain the above copyright notice,
- * this list of conditions and the following disclaimer.
- *
- * 2. Redistributions in binary form must reproduce the above copyright notice,
- * this list of conditions and the following disclaimer in the documentation
- * and/or other materials provided with the distribution.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
- * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
- * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
- * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
- * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
- * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
- * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
- * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
- * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
- * POSSIBILITY OF SUCH DAMAGE.;
+ * Licensed under the 2-Clause BSD License.
  */
 
 
@@ -59,6 +37,7 @@ ocp_qp_solver_t hashit(std::string const &inString)
 #endif
 #ifdef ACADOS_WITH_DAQP
     if (inString == "DENSE_DAQP") return FULL_CONDENSING_DAQP;
+    if (inString == "SPARSE_DAQP") return PARTIAL_CONDENSING_DAQP;
 #endif
 #ifdef ACADOS_WITH_QPDUNES
     if (inString == "SPARSE_QPDUNES") return PARTIAL_CONDENSING_QPDUNES;
@@ -86,6 +65,7 @@ double solver_tolerance(std::string const &inString)
     if (inString == "DENSE_HPIPM") return 1e-8;
     if (inString == "DENSE_QPOASES") return 1e-10;
     if (inString == "DENSE_DAQP") return 1e-10;
+    if (inString == "SPARSE_DAQP") return 1e-10;
     if (inString == "DENSE_QORE") return 1e-10;
     if (inString == "SPARSE_OOQP") return 1e-5;
     if (inString == "DENSE_OOQP") return 1e-5;
@@ -100,7 +80,7 @@ void set_N2(std::string const &inString, ocp_qp_xcond_solver_config *config, voi
 {
     bool option_found = false;
 
-    if ( inString=="SPARSE_HPIPM" | inString=="SPARSE_HPMPC" | inString == "SPARSE_OOQP" | inString == "SPARSE_OSQP" )
+    if ( inString=="SPARSE_HPIPM" | inString=="SPARSE_HPMPC" | inString == "SPARSE_OOQP" | inString == "SPARSE_OSQP" | inString == "SPARSE_DAQP" )
     {
 		config->opts_set(config, opts, "cond_N", &N2);
     }
@@ -128,7 +108,8 @@ TEST_CASE("mass spring example", "[QP solvers]")
 #endif
 #ifdef ACADOS_WITH_DAQP
                                    ,
-                                   "DENSE_DAQP"
+                                   "DENSE_DAQP",
+                                   "SPARSE_DAQP"
 #endif
 // #ifdef ACADOS_WITH_QPDUNES
 //                                    ,"SPARSE_QPDUNES"
